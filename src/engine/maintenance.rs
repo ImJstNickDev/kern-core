@@ -624,25 +624,67 @@ pub(super) fn gc(ctx: &Context, p: &Value) -> Result<Value> {
 }
 pub(super) fn doctor(ctx: &Context, p: &Value) -> Result<Value> {
     let result: String = ctx.db.query_row("PRAGMA quick_check", [], |r| r.get(0))?;
+    if result != "ok" {
+        return Ok(
+            json!({"healthy":false,"database":"unreadable","error":result,"recovery":crate::diagnostics::RECOVERY,"items":[],"shims":[]}),
+        );
+    }
     let installed = if let Some(id) = p["id"].as_str() {
         vec![lookup(ctx, id)?]
     } else {
         load_all(ctx)?
     };
+    let selected = p["id"]
+        .as_str()
+        .and_then(|_| installed.first())
+        .map(|i| i.active.key());
     let mut items = Vec::new();
-    let mut ok = result == "ok";
+    let paths =
+        crate::diagnostics::path_report(&ctx.config, &ctx.data, &ctx.state, &ctx.cache, &ctx.bin);
+    let mut sources = registry::diagnose_bindings(ctx)?;
+    if p["id"].is_string() {
+        sources.retain(|s| installed.iter().any(|i| s["uuid"] == i.active.uuid));
+    }
+    let mut ok = result == "ok"
+        && crate::diagnostics::paths_healthy(&paths)
+        && sources.iter().all(|s| s["binding_matches"] == true);
     for i in installed {
         let a = i.active;
         let err = verify(ctx, &a).err().map(|e| e.to_string());
         let deps = runtime::missing(&a.typed()?);
-        ok &= err.is_none() && deps.is_empty();
-        items.push(json!({"id":a.id(ctx)?,"revision":a.revision,"integrity_error":err,"missing_dependencies":deps}));
+        let source = if a.uuid == DEV_UUID {
+            json!({"uuid":DEV_UUID,"status":"dev","binding_matches":true})
+        } else {
+            sources
+                .iter()
+                .find(|s| s["uuid"] == a.uuid)
+                .cloned()
+                .unwrap_or_else(
+                    || json!({"uuid":a.uuid,"status":"missing","binding_matches":false}),
+                )
+        };
+        ok &= err.is_none() && deps.is_empty() && source["binding_matches"] == true;
+        items.push(json!({"id":a.id(ctx).unwrap_or_else(|_| a.key()),"revision":a.revision,"integrity_error":err,"missing_dependencies":deps,"source":source}));
     }
-    let shims = shims(ctx, "shims.list", &Value::Null)?;
-    ok &= shims["items"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .all(|s| s["intact"] == true);
-    Ok(json!({"healthy":ok,"database":result,"items":items,"shims":shims["items"]}))
+    let mut launchers = Vec::new();
+    for s in entries(ctx)? {
+        if selected.as_ref().is_some_and(|key| *key != s.key) {
+            continue;
+        }
+        let path = s.dir.join(&s.name);
+        let intact = matches_shim(&s, &path)?;
+        let executable = runtime::executable(&path);
+        ok &= intact && executable;
+        launchers.push(
+            json!({"name":s.name,"key":s.key,"command":s.command,"path":path,"intact":intact,"executable":executable}),
+        );
+    }
+    let dispatcher = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|dir| dir.join("kern"))
+        .find(|path| runtime::executable(path));
+    let needs_dispatcher = !launchers.is_empty() && dispatcher.is_none();
+    ok &= !needs_dispatcher;
+    Ok(
+        json!({"healthy":ok,"database":result,"recovery":(result!="ok").then_some(crate::diagnostics::RECOVERY),"paths":paths,"sources":sources,"items":items,"shims":launchers,"dispatcher":{"available":dispatcher.is_some(),"path":dispatcher,"hint":needs_dispatcher.then_some("Put the directory containing the Kern executable on PATH.")}}),
+    )
 }

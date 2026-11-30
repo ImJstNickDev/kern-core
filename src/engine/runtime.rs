@@ -13,7 +13,9 @@ use std::{
 };
 
 pub(super) fn executable(path: &Path) -> bool {
-    fs::metadata(path).is_ok_and(|m| m.is_file() && m.mode() & 0o111 != 0)
+    use rustix::fs::{Access, AtFlags, CWD, accessat};
+    fs::metadata(path).is_ok_and(|m| m.is_file())
+        && accessat(CWD, path, Access::EXEC_OK, AtFlags::EACCESS).is_ok()
 }
 pub(super) fn in_path(name: &str) -> bool {
     !name.is_empty()

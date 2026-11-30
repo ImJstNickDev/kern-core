@@ -523,6 +523,16 @@ fn dispatch(root: &ArgMatches) -> Result<i32> {
         super::rpc::serve()?;
         return Ok(0);
     }
+    if name == "doctor" {
+        let report = Context::diagnose(m.get_one::<String>("id").map(String::as_str))?;
+        show(
+            "system.doctor",
+            &report,
+            enabled(root, "json"),
+            enabled(root, "quiet"),
+        );
+        return Ok(if report["healthy"] == true { 0 } else { 5 });
+    }
     let ctx = Context::open()?;
     if name == "run" {
         return ctx.run(
@@ -567,7 +577,6 @@ fn dispatch(root: &ArgMatches) -> Result<i32> {
             }
         }
         "updates" => ("updates.list".into(), m),
-        "doctor" => ("system.doctor".into(), m),
         "gc" => ("system.gc".into(), m),
         "expose" | "unexpose" => (format!("shims.{name}"), m),
         _ => (format!("packages.{name}"), m),

@@ -115,6 +115,26 @@ pub fn alias(ctx: &Context, uuid: &str) -> Result<String> {
         .optional()?
         .context("PACKAGE_NOT_FOUND: repository UUID not found")
 }
+pub(crate) fn diagnose_bindings(ctx: &Context) -> Result<Vec<Value>> {
+    let mut statement = ctx
+        .db
+        .prepare("SELECT uuid,alias,origin,auth,record FROM repositories ORDER BY alias")?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+        ))
+    })?;
+    rows.map(|row| {
+        let (uuid,alias,origin,auth,record) = row?;
+        let r: Repository = serde_json::from_str(&record)?;
+        let matches = r.uuid() == uuid && r.alias == alias && r.source.url == origin && r.source.auth == auth;
+        Ok(json!({"uuid":uuid,"alias":alias,"origin":origin,"auth":auth,"binding_matches":matches,"status":r.info()["status"]}))
+    }).collect()
+}
 fn all(ctx: &Context) -> Result<Vec<Repository>> {
     let mut q = ctx
         .db
