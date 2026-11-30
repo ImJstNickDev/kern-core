@@ -1,0 +1,176 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Index (Kern schema 1)",
+  "type": "object",
+  "properties": {
+    "package": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+        },
+        "description": {
+          "type": "string"
+        },
+        "category": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "description",
+        "path"
+      ],
+      "additionalProperties": false
+    },
+    "tracking": {
+      "type": "object",
+      "properties": {
+        "default": {
+          "enum": [
+            "branch",
+            "release"
+          ]
+        },
+        "branches": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "default_branch": {
+          "type": "string"
+        },
+        "default_distribution": {
+          "enum": [
+            "git",
+            "artifact"
+          ]
+        }
+      },
+      "required": [
+        "default"
+      ],
+      "additionalProperties": false
+    },
+    "releases": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "version": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          },
+          "commit": {
+            "type": "string",
+            "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+          },
+          "path": {
+            "type": "string"
+          },
+          "prerelease": {
+            "type": "boolean"
+          },
+          "yanked": {
+            "type": "boolean"
+          },
+          "git_source": {
+            "type": "boolean"
+          },
+          "kern": {
+            "type": "string"
+          },
+          "runtime_api": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "platforms": {
+            "type": "array",
+            "items": {
+              "enum": [
+                "any-linux",
+                "linux-x86_64",
+                "linux-aarch64"
+              ]
+            }
+          },
+          "artifacts": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "asset": {
+                  "type": "string"
+                },
+                "provider": {
+                  "enum": [
+                    "github-release"
+                  ]
+                },
+                "platform": {
+                  "enum": [
+                    "any-linux",
+                    "linux-x86_64",
+                    "linux-aarch64"
+                  ]
+                },
+                "sha256": {
+                  "type": "string",
+                  "pattern": "^[0-9a-f]{64}$"
+                },
+                "size": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              },
+              "required": [
+                "asset",
+                "provider",
+                "platform",
+                "sha256",
+                "size"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "version",
+          "tag",
+          "commit",
+          "path",
+          "git_source",
+          "kern",
+          "runtime_api",
+          "platforms"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "schema": {
+      "const": 1
+    },
+    "extensions": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "package",
+    "tracking",
+    "schema"
+  ],
+  "additionalProperties": false
+}

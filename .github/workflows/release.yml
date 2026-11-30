@@ -1,0 +1,25 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable --no-self-update && rustup default stable
+      - name: Check the tag against the manifest
+        run: test "v$(cargo metadata --no-deps --format-version 1 | jq -r '.packages[0].version')" = "$GITHUB_REF_NAME"
+      - run: cargo test --locked --all-targets && cargo build --release --locked
+      - name: Package the binary
+        run: |
+          mkdir dist
+          cp target/release/kern LICENSE README.md dist/
+          tar -C dist -czf "kern-$GITHUB_REF_NAME-linux-x86_64.tar.gz" kern LICENSE README.md
+          sha256sum *.tar.gz > SHA256SUMS
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" *.tar.gz SHA256SUMS --verify-tag --title "Kern $GITHUB_REF_NAME" --notes-file docs/release-notes.md
