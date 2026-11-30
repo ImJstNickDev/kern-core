@@ -128,12 +128,21 @@ fn dev_cmd() -> Command {
             group("repo", "Work on a registry")
                 .subcommand(cmd("init", "Create a registry").arg(path()))
                 .subcommand(
-                    cmd("validate", "Validate a registry and release provenance").arg(path()),
+                    cmd("validate", "Validate a registry and release provenance")
+                        .arg(path())
+                        .arg(
+                            opt("asset-dir")
+                                .help("Directory containing release archives to verify"),
+                        ),
                 )
                 .subcommand(
                     cmd("index", "Index one tagged package")
                         .arg(arg("path"))
-                        .arg(opt("tag").required(true)),
+                        .arg(opt("tag").required(true))
+                        .arg(
+                            opt("asset-dir")
+                                .help("Directory containing existing release archives to verify"),
+                        ),
                 ),
         )
 }

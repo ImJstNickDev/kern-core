@@ -2,7 +2,7 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File, OpenOptions},
-    io,
+    io::{self, Read, Seek},
     os::unix::fs::OpenOptionsExt,
 };
 
@@ -156,7 +156,7 @@ pub fn resolve(ctx: &Context, id: &str, p: &Value) -> Result<Candidate> {
                 .iter()
                 .find(|r| r.version == c.version)
                 .expect("selected release");
-            check_release_manifest(release, &c.name, &m)?;
+            check_release_manifest(release, &c.name, &m, c.artifact.as_ref())?;
         }
         c.version = m.package.version.clone();
         c.manifest = Some(m);
@@ -192,7 +192,7 @@ pub fn recheck(ctx: &Context, c: &Candidate) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn verify_archive(path: &Path, a: &Artifact, max: u64) -> Result<()> {
+pub(super) fn verify_archive(path: &Path, a: &Artifact, max: u64) -> Result<File> {
     ensure!(
         a.size <= max,
         "INTEGRITY_ERROR: artifact exceeds configured limit"
@@ -208,10 +208,21 @@ pub(super) fn verify_archive(path: &Path, a: &Artifact, max: u64) -> Result<()> 
     );
     let mut digest = Sha256::new();
     ensure!(
-        io::copy(&mut f, &mut digest)? == a.size && hex::encode(digest.finalize()) == a.sha256,
+        io::copy(&mut f.by_ref().take(a.size.saturating_add(1)), &mut digest)? == a.size
+            && hex::encode(digest.finalize()) == a.sha256,
         "INTEGRITY_ERROR: artifact SHA-256 mismatch"
     );
-    Ok(())
+    f.rewind()?;
+    Ok(f)
+}
+pub(crate) fn unpack_verified_archive(
+    path: &Path,
+    a: &Artifact,
+    dest: &Path,
+    limits: Limits,
+) -> Result<()> {
+    let file = verify_archive(path, a, limits.artifact_bytes)?;
+    crate::payload::unpack_file(file, dest, limits.payload_bytes, limits.files)
 }
 fn artifact(
     ctx: &Context,
@@ -260,9 +271,7 @@ fn artifact(
         }
         File::open(&dir)?.sync_all()?;
     }
-    verify_archive(&stored, a, l.artifact_bytes)?;
-    crate::payload::unpack(&stored, dest, l.payload_bytes, l.files)?;
-    Ok(())
+    unpack_verified_archive(&stored, a, dest, l)
 }
 pub fn materialize(ctx: &Context, c: &Candidate, dest: &Path, offline: bool) -> Result<Manifest> {
     recheck(ctx, c)?;
@@ -291,7 +300,7 @@ pub fn materialize(ctx: &Context, c: &Candidate, dest: &Path, offline: bool) -> 
             .find(|i| i.package.name == c.name)
             .and_then(|i| i.releases.iter().find(|v| v.version == c.version))
             .context("PLAN_STALE: release no longer published")?;
-        check_release_manifest(release, &c.name, &m)?;
+        check_release_manifest(release, &c.name, &m, c.artifact.as_ref())?;
     }
     Ok(m)
 }

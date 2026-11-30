@@ -7,10 +7,7 @@ use std::{
     ffi::OsStr,
     fs,
     io::{self, Read, Seek, Write},
-    os::unix::{
-        fs::{DirBuilderExt, OpenOptionsExt},
-        process::CommandExt,
-    },
+    os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -625,18 +622,9 @@ pub fn extract(cache: &Path, tree: &str, dest: &Path, limits: Limits) -> Result<
         total <= limits.payload_bytes,
         "INTEGRITY_ERROR: payload exceeds configured size limit"
     );
+    let stage = crate::payload::StagingRoot::open(dest)?;
     for e in files {
-        let path = dest.join(&e.name);
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(path.parent().unwrap())?;
-        let file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .custom_flags(libc::O_NOFOLLOW)
-            .mode(if e.mode == "100755" { 0o700 } else { 0o600 })
-            .open(path)?;
+        let file = stage.file(&e.name, e.mode == "100755")?;
         let (file, _) = run(
             git(None, Some(cache)).args(["cat-file", "blob", &e.id]),
             e.size,
@@ -651,6 +639,18 @@ pub fn extract(cache: &Path, tree: &str, dest: &Path, limits: Limits) -> Result<
     }
     Ok(())
 }
+pub(crate) fn validated_git_payload(
+    git_dir: &Path,
+    commit: &str,
+    path: &str,
+    limits: Limits,
+) -> Result<super::Manifest> {
+    let tree = resolve_obj(git_dir, &format!("{commit}:{path}"), "tree")?;
+    let stage = tempfile::tempdir()?;
+    extract(git_dir, &tree, stage.path(), limits)?;
+    super::validate_payload(stage.path())
+}
+
 pub fn is_ancestor(cache: &Path, old: &str, new: &str) -> Result<bool> {
     ensure!(
         oid(old) && oid(new),

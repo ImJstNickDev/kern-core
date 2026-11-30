@@ -54,3 +54,16 @@ fn init_can_populate_the_current_empty_directory() {
     assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
     assert!(package.join("bin/sample").is_file());
 }
+
+#[test]
+fn registry_publisher_workflows() {
+    let status = Command::new("python3")
+        .args([
+            "-c",
+            include_str!("publisher_workflow.py"),
+            env!("CARGO_BIN_EXE_kern"),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}

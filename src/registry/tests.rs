@@ -583,3 +583,27 @@ fn cached_queries_and_collection_reject_replaced_manager_ancestors() {
     assert!(gc_cache(&ctx, false).is_err());
     assert!(copy.join("git").join(REG_ID).is_dir());
 }
+
+#[test]
+fn git_materialization_keeps_the_open_staging_root_for_nested_files() {
+    // A caller can move the staging directory while retaining its directory handle.
+    // The writer must continue to create ordinary descendants of that same inode.
+    let temp = tempfile::tempdir().unwrap();
+    let original = temp.path().join("stage");
+    let moved = temp.path().join("moved");
+    fs::create_dir(&original).unwrap();
+    let stage = crate::payload::StagingRoot::open(&original).unwrap();
+    fs::rename(&original, &moved).unwrap();
+    fs::create_dir(&original).unwrap();
+    use std::io::Write;
+    stage
+        .file("ordinary/nested/file", false)
+        .unwrap()
+        .write_all(b"sample")
+        .unwrap();
+    assert_eq!(
+        fs::read(moved.join("ordinary/nested/file")).unwrap(),
+        b"sample"
+    );
+    assert_eq!(fs::read_dir(original).unwrap().count(), 0);
+}
