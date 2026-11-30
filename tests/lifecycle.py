@@ -291,6 +291,30 @@ branches=["main"]
         self.assertIsNone(status["update_available"])
         self.assertEqual(self.cli("info", "alpha")["revision"], previous["revision"])
 
+    def test_cached_release_candidate_tracks_the_installed_policy(self):
+        self.install("alpha", "--release")
+        for name in ("alpha", "beta"):
+            manifest = self.pkg(name) / "package.toml"
+            manifest.write_text(
+                manifest.read_text().replace('version = "0.1.0"', 'version = "0.2.0"')
+            )
+        self.publish("0.2.0")
+        self.refresh()
+        latest = self.cli("updates", "--offline")["items"][0]
+        self.assertEqual(latest["cached_candidate"]["version"], "0.2.0")
+        cache = self.root / "CACHE/kern/git"
+        saved = self.root / "saved-cache"
+        cache.rename(saved)
+        unknown = self.cli("updates", "--offline")["items"][0]
+        self.assertEqual(unknown["status"], "unknown")
+        self.assertEqual(unknown.get("cached_candidate"), latest["cached_candidate"])
+        saved.rename(cache)
+        self.cli("track", "alpha", "--version", "0.1.0", "--yes")
+        cache.rename(saved)
+        fixed = self.cli("updates", "--offline")["items"][0]
+        self.assertEqual(fixed["cached_candidate"]["version"], "0.1.0")
+        self.assertFalse(fixed["cached_candidate"]["update_available"])
+
     def test_warning_allows_install_and_runtime_reports_missing_command(self):
         manifest = self.pkg("alpha") / "package.toml"
         manifest.write_text(
@@ -341,6 +365,7 @@ branches=["main"]
             con.executescript("""
                 DROP TABLE operation_items;
                 DROP TABLE e_branch_checks;
+                DROP TABLE e_release_candidates;
                 ALTER TABLE operations RENAME TO newer_operations;
                 CREATE TABLE operations(id TEXT PRIMARY KEY,plan TEXT NOT NULL UNIQUE REFERENCES plans(id),
                     status TEXT NOT NULL,result TEXT,error TEXT,owner TEXT);
@@ -361,6 +386,49 @@ branches=["main"]
                 "INSERT INTO operations VALUES(?,'old','succeeded',?,NULL,NULL)",
                 [op, old_result],
             )
+            for count, items in [
+                (
+                    1,
+                    [
+                        {
+                            "alias": "a",
+                            "error": {"code": "NETWORK_ERROR", "message": "offline"},
+                        }
+                    ],
+                ),
+                (
+                    2,
+                    [
+                        {"alias": "b", "status": "ready"},
+                        {
+                            "alias": "a",
+                            "error": {"code": "NETWORK_ERROR", "message": "offline"},
+                        },
+                    ],
+                ),
+            ]:
+                plan = f"old-refresh-{count}"
+                con.execute(
+                    "INSERT INTO plans VALUES(?,'repositories.refresh',?,'[]',0,0)",
+                    [plan, json.dumps({"all": True})],
+                )
+                con.execute(
+                    "INSERT INTO operations VALUES(?,?,'succeeded',?,NULL,NULL)",
+                    [
+                        plan,
+                        plan,
+                        json.dumps(
+                            {"failed": 1, "partial_failure": True, "items": items}
+                        ),
+                    ],
+                )
+        for plan, expected in [
+            ("old-refresh-1", "failed"),
+            ("old-refresh-2", "partial"),
+        ]:
+            old_refresh = self.rpc("transactions.status", {"operation_id": plan})
+            self.assertEqual(old_refresh["status"], expected)
+            self.assertIsNone(old_refresh["completed_at"])
         status = self.rpc("transactions.status", {"operation_id": op})
         self.assertEqual(status["status"], "failed")
         self.assertIsNone(status["started_at"])
@@ -378,6 +446,53 @@ branches=["main"]
         )
         self.assertIsInstance(rollback["started_at"], int)
         self.assertIsInstance(rollback["completed_at"], int)
+
+    def test_committed_activation_survives_postcommit_failure(self):
+        db = self.root / "DATA/kern/kern.db"
+
+        def inject():
+            with sqlite3.connect(db) as con:
+                con.execute("""
+                    CREATE TRIGGER fail_finalization BEFORE UPDATE OF phase ON e_journal
+                    WHEN NEW.phase='committed' AND NEW.key LIKE '%/alpha'
+                    BEGIN SELECT RAISE(FAIL,'fixture finalization failure'); END
+                """)
+
+        def clear():
+            with sqlite3.connect(db) as con:
+                con.execute("DROP TRIGGER fail_finalization")
+
+        inject()
+        try:
+            op = self.cli("install", "alpha", "--branch", "main", "--yes")
+        finally:
+            clear()
+        info = self.cli("info", "alpha")
+        status = self.rpc("transactions.status", {"operation_id": op["operation_id"]})
+        self.assertEqual(status["status"], "succeeded")
+        self.assertEqual(status["result"]["revision"], info["active_revision"])
+        self.assertTrue(status["result"]["warnings"])
+        self.assertIsNone(status["error"])
+        self.install("beta", "--branch", "main")
+        for name in ("alpha", "beta"):
+            (self.pkg(name) / "README.md").write_text("new")
+        latest = self.commit()
+        inject()
+        try:
+            batch = self.cli("update", "--all", "--yes")
+        finally:
+            clear()
+        outcomes = self.rpc(
+            "transactions.status", {"operation_id": batch["operation_id"]}
+        )
+        self.assertEqual(outcomes["status"], "succeeded")
+        self.assertEqual(
+            [row["status"] for row in outcomes["result"]["items"]],
+            ["succeeded", "succeeded"],
+        )
+        self.assertTrue(outcomes["result"]["items"][0]["result"]["warnings"])
+        self.assertEqual(self.cli("info", "alpha")["commit"], latest)
+        self.assertEqual(self.cli("info", "beta")["commit"], latest)
 
     def test_failed_mixed_and_interrupted_batches(self):
         for name in ("alpha", "beta"):

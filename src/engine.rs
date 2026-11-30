@@ -195,6 +195,34 @@ fn record_check(
     Ok(())
 }
 
+fn remember_release(db: &Connection, a: &Active, candidate: &Value) -> Result<()> {
+    db.execute(
+        "INSERT INTO e_release_candidates(key,policy,candidate) VALUES(?,?,?)
+        ON CONFLICT(key,policy) DO UPDATE SET candidate=excluded.candidate",
+        params![
+            a.key(),
+            serde_json::to_string(&a.policy)?,
+            candidate.to_string()
+        ],
+    )?;
+    Ok(())
+}
+
+fn cached_release(db: &Connection, a: &Active) -> Result<Value> {
+    let candidate: Option<String> = db
+        .query_row(
+            "SELECT candidate FROM e_release_candidates
+        WHERE key=? AND policy=?",
+            params![a.key(), serde_json::to_string(&a.policy)?],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(candidate
+        .map(|s| serde_json::from_str(&s))
+        .transpose()?
+        .unwrap_or(Value::Null))
+}
+
 fn latest_check(ctx: &Context, a: &Active) -> Result<Value> {
     if a.policy.kind != "branch" {
         return Ok(Value::Null);
@@ -571,6 +599,12 @@ fn activate(ctx: &Context, a: &Active, hold: bool, op_id: Option<&str>) -> Resul
         observe(&tx, &key, &a.policy.selector, &a.commit)?;
         let candidate = json!({"commit":a.commit,"tree":a.tree,"version":a.version});
         record_check(&tx, a, &json!(a.commit), "activated", Some(&candidate))?;
+    } else if matches!(a.policy.kind.as_str(), "fixed" | "release") && !hold {
+        remember_release(
+            &tx,
+            a,
+            &json!({"commit":a.commit,"tree":a.tree,"version":a.version,"artifact":a.artifact}),
+        )?;
     }
     if let Some(op_id) = op_id {
         tx.execute("UPDATE e_journal SET phase='activated' WHERE op=?", [op_id])?;
@@ -928,7 +962,7 @@ fn updates(ctx: &Context, p: &Value) -> Result<Value> {
             }
             Ok(
                 json!({"status":if changed{"available"}else{"up_to_date"},"update_available":changed,
-                "commit":candidate.commit,"tree":candidate.tree,"version":candidate.version,
+                "commit":candidate.commit,"tree":candidate.tree,"version":candidate.version,"artifact":candidate.artifact,
                 "warnings":plan["warnings"],"missing_dependencies":plan["missing_dependencies"],"dependency_check":plan["dependency_check"]}),
             )
         })();
@@ -936,7 +970,7 @@ fn updates(ctx: &Context, p: &Value) -> Result<Value> {
             |e| json!({"status":"blocked","error":e.to_string(),"update_available":null}),
         );
         let candidate = item["commit"].is_string().then(
-            || json!({"commit":item["commit"],"tree":item["tree"],"version":item["version"]}),
+            || json!({"commit":item["commit"],"tree":item["tree"],"version":item["version"],"artifact":item["artifact"]}),
         );
         if publication == "stale" && !i.hold {
             item["status"] = json!("stale");
@@ -954,13 +988,23 @@ fn updates(ctx: &Context, p: &Value) -> Result<Value> {
             )?;
         }
         item["last_observation"] = latest_check(ctx, a)?;
-        let mut last_good =
-            candidate.unwrap_or_else(|| item["last_observation"]["cached_candidate"].clone());
+        let mut last_good = match candidate {
+            Some(candidate) => {
+                if matches!(a.policy.kind.as_str(), "fixed" | "release") {
+                    remember_release(&ctx.db, a, &candidate)?;
+                }
+                candidate
+            }
+            None if matches!(a.policy.kind.as_str(), "fixed" | "release") => {
+                cached_release(&ctx.db, a)?
+            }
+            None => item["last_observation"]["cached_candidate"].clone(),
+        };
         if !last_good.is_null() {
             last_good["update_available"] = json!(if a.policy.kind == "branch" {
                 last_good["tree"] != a.tree
             } else {
-                last_good["version"] != a.version
+                last_good["version"] != a.version || last_good["artifact"] != json!(a.artifact)
             });
             item["cached_candidate"] = last_good;
         }

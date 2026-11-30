@@ -21,8 +21,8 @@ pub(crate) fn migrate_v1(db: &Connection) -> Result<()> {
          ALTER TABLE operations ADD COLUMN completed_at INTEGER;
          UPDATE operations SET status=CASE WHEN EXISTS(
              SELECT 1 FROM json_each(operations.result,'$.items')
-             WHERE json_extract(value,'$.status')='succeeded') THEN 'partial' ELSE 'failed' END
-         WHERE status='succeeded' AND plan IN (SELECT id FROM plans WHERE action='packages.update')
+             WHERE json_extract(value,'$.status') IN ('succeeded','ready')) THEN 'partial' ELSE 'failed' END
+         WHERE status='succeeded' AND plan IN (SELECT id FROM plans WHERE action IN ('packages.update','repositories.refresh'))
              AND json_extract(result,'$.partial_failure')=1;",
     )?;
     init(db)
@@ -72,6 +72,15 @@ fn saved_batch(db: &Connection, op: &str) -> Result<Option<Value>> {
     Ok((!items.is_empty()).then(|| batch_summary(items)))
 }
 
+fn warn_after_commit(receipt: &mut Value, message: &str) {
+    let warning = format!("The change was committed. Finalization reported: {message}");
+    if let Some(warnings) = receipt["warnings"].as_array_mut() {
+        warnings.push(json!(warning));
+    } else {
+        receipt["warnings"] = json!([warning]);
+    }
+}
+
 /// The activate transaction writes a compact success receipt. A failure after that
 /// commit must not downgrade an already visible activation.
 pub(crate) fn run_batch_item(
@@ -93,7 +102,15 @@ pub(crate) fn run_batch_item(
         db.execute("UPDATE operation_items SET outcome=? WHERE op IN (SELECT id FROM temp.current_operation)
             AND package=? AND json_extract(outcome,'$.status')='pending'",params![item.to_string(),id])?;
         let result: String = db.query_row("SELECT outcome FROM operation_items WHERE op IN (SELECT id FROM temp.current_operation) AND package=?", [id],|r|r.get(0))?;
-        return Ok(serde_json::from_str(&result)?);
+        let mut recorded: Value = serde_json::from_str(&result)?;
+        if recorded["status"] == "succeeded"
+            && let Some(message) = item["error"].as_str()
+        {
+            warn_after_commit(&mut recorded["result"], message);
+            db.execute("UPDATE operation_items SET outcome=? WHERE op IN (SELECT id FROM temp.current_operation) AND package=?",
+                params![recorded.to_string(), id])?;
+        }
+        return Ok(recorded);
     }
     Ok(item)
 }
@@ -284,20 +301,37 @@ impl Context {
         self.db.execute_batch(
             "DROP TABLE IF EXISTS temp.current_item; DROP TABLE IF EXISTS temp.current_operation",
         )?;
-        match result {
-            Ok(v) => {
-                let state = terminal_batch(&v);
-                self.db.execute(
-                    "UPDATE operations SET status=?,result=?,completed_at=unixepoch() WHERE id=? AND status!='cancelled'",
-                    params![state,v.to_string(), op],
-                )?;
-                self.operation("operations.status", &json!({"operation_id":op}))
+        let value = match result {
+            Ok(value) => value,
+            Err(error) => {
+                let receipt: Option<String> =
+                    self.db
+                        .query_row("SELECT result FROM operations WHERE id=?", [op], |row| {
+                            row.get(0)
+                        })?;
+                if let Some(raw) = receipt {
+                    let mut value: Value = serde_json::from_str(&raw)?;
+                    warn_after_commit(&mut value, &error.to_string());
+                    value
+                } else {
+                    self.db.execute(
+                        "UPDATE operations SET status='failed',error=?,completed_at=unixepoch()
+                        WHERE id=? AND status!='cancelled'",
+                        params![
+                            json!({"code":error_code(&error),"message":error.to_string()})
+                                .to_string(),
+                            op
+                        ],
+                    )?;
+                    return Err(error);
+                }
             }
-            Err(e) => {
-                self.db.execute("UPDATE operations SET status='failed',error=?,completed_at=unixepoch() WHERE id=? AND status!='cancelled'",params![json!({"code":error_code(&e),"message":e.to_string()}).to_string(),op])?;
-                Err(e)
-            }
-        }
+        };
+        self.db.execute(
+            "UPDATE operations SET status=?,result=?,completed_at=unixepoch() WHERE id=? AND status!='cancelled'",
+            params![terminal_batch(&value),value.to_string(),op],
+        )?;
+        self.operation("operations.status", &json!({"operation_id":op}))
     }
     pub fn apply(&self, id: &str, approvals: &[String]) -> Result<Value> {
         let accepted = self.start_apply(id, approvals)?;
