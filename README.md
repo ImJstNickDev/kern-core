@@ -71,3 +71,5 @@ kern dev pack packages/counter --output counter.tar.gz
 The [schemas](schemas) describe the registry, index and manifest fields. The manifest names an executable inside the package. The directory is the unit of distribution and must contain the files it needs. To publish a Git release, tag a commit containing the payload, run `kern dev repo index packages/counter --tag counter/v0.1.0` and commit the updated index. The tag and the catalog update belong to separate commits.
 
 Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked --all-targets` before submitting a change. The [design decisions](docs/design/decisions.md) record the clarifications to the [original specification](docs/design/specification.md).
+
+The [implementation audit](docs/implementation-audit.md) lists the 33 acceptance scenarios, the results on Linux x86_64 and the open defects.
