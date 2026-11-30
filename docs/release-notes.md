@@ -1,3 +1,3 @@
-Kern v0.1.0 manages user-installed utilities on Linux x86_64. Add a Git source, choose a release or branch for each package, and run an installed revision offline. Use the terminal store, command line or local stdio API.
+The terminal store keeps its current rows or empty-state message during background reads. Changes made by another Kern process still appear without navigating away. This fixes the recurring loading flash on Store, Installed, Updates, Repositories and Activity.
 
-The archive contains the kern executable. Check it against SHA256SUMS, extract it and place the executable in a directory on your PATH. Git is required to add and refresh sources. For private GitHub release assets, sign into GitHub CLI.
+The Linux x86_64 archive includes the executable, license and third-party notices. Verify the archive with `sha256sum -c SHA256SUMS` before extracting it.
