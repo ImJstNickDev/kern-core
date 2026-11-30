@@ -53,12 +53,13 @@ if sys.argv[1:]==['--count-signals']:
     print('SIGNALS-READY!',flush=True)
     while True:
         signal.pause()
-print('READY-FOR-INPUT',flush=True)
-try:
-    while True:
-        print('RECEIVED-'+input(),flush=True)
-except KeyboardInterrupt:
-    sys.exit(130)
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+print('READY-FOR-INPUT', flush=True)
+while True:
+    line = os.read(0, 4096)
+    if not line:
+        sys.exit(0)
+    os.write(1, b'RECEIVED-' + line)
 """)
     script.chmod(0o700)
     subprocess.run([str(binary), "dev", "install", str(src), "--yes"], env=env,
@@ -117,12 +118,30 @@ except KeyboardInterrupt:
             pid=None
             sys.exit(0)
         expect(b"KERN-PROMPT> ")
-        os.write(fd, (shlex.quote(str(binary)) + " run dev/pty-example\n").encode())
-        expect(b"READY-FOR-INPUT")
-        os.write(fd, b"\x1a")
-        expect(b"Stopped")
-        expect(b"KERN-PROMPT> ")
-        os.write(fd, b"fg\nresumed\n")
+        # A separate FIFO lets Bash acknowledge the stop before resuming the job.
+        # The child's next input must reach its foreground group on the PTY.
+        gate = root / "resume"
+        os.mkfifo(gate)
+        with gate.open("r+b", buffering=0) as resume:
+            command = (
+                f"{shlex.quote(str(binary))} run dev/pty-example; "
+                "jobs -s; printf 'SHELL-%s\\n' CONTROL; "
+                "IFS= read -r -t 8 ack < resume && fg\n"
+            )
+            os.write(fd, command.encode())
+            expect(b"READY-FOR-INPUT")
+            job_pgid = os.tcgetpgrp(fd)
+            os.write(fd, b"\x1a")
+            expect(b"Stopped")
+            expect(b"SHELL-CONTROL")
+            assert os.tcgetpgrp(fd) == pid, "Bash did not regain the terminal"
+            resume.write(b"go\n")
+            deadline = time.monotonic() + 8
+            while os.tcgetpgrp(fd) != job_pgid:
+                if time.monotonic() >= deadline:
+                    raise AssertionError("fg did not return the terminal to the job")
+                time.sleep(0.005)
+        os.write(fd, b"resumed\n")
         expect(b"RECEIVED-resumed")
         os.write(fd, b"\x03")
         expect(b"KERN-PROMPT> ")

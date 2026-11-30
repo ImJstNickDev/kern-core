@@ -1,5 +1,7 @@
 # Verification
 
+The [implementation audit](implementation-audit.md) records the results for K01–K33 and the open defects against the v1 draft.
+
 The regular test suite creates its own Git repositories, XDG homes and SQLite databases. It runs without GitHub credentials. Python 3, Bash, Git and Linux PTYs are required for the process-level tests.
 
 | Contract | Evidence |
