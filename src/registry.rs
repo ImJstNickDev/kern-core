@@ -9,11 +9,13 @@ mod transport;
 use crate::{Context, Result};
 use anyhow::{Context as _, anyhow, bail, ensure};
 pub use formats::*;
+pub(crate) use resolver::unpack_verified_archive;
 pub use resolver::{Candidate, materialize, recheck, resolve};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::Path};
+pub(crate) use transport::validated_git_payload;
 use transport::{Source, cache_dir};
 
 #[derive(Clone, Copy)]
@@ -22,6 +24,9 @@ pub struct Limits {
     pub payload_bytes: u64,
     pub files: usize,
     pub timeout_seconds: u64,
+}
+pub(crate) fn check_artifact_cache(ctx: &Context) -> Result<()> {
+    cache_gc::check_chain(&ctx.cache, &ctx.cache.join("artifacts"))
 }
 pub fn limits(ctx: &Context) -> Result<Limits> {
     let s = ctx.settings()?;

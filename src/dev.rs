@@ -2,7 +2,6 @@
 use crate::{Context, Result, engine, payload, registry};
 use anyhow::{Context as _, bail, ensure};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
@@ -150,21 +149,148 @@ fn tag_commit(root: &Path, tag: &str) -> Result<String> {
     .trim_end()
     .into())
 }
-fn index(path: &Path, tag: &str) -> Result<Value> {
-    let path = path.canonicalize()?;
-    let root = String::from_utf8(git(&path, &["rev-parse", "--show-toplevel"])?)?;
-    let root = Path::new(root.trim_end());
+fn git_dir(root: &Path) -> Result<PathBuf> {
+    let path = String::from_utf8(git(root, &["rev-parse", "--absolute-git-dir"])?)?;
+    Ok(PathBuf::from(path.trim_end_matches('\n')))
+}
+
+fn records(dir: &Path) -> Result<Vec<registry::Index>> {
+    ensure!(
+        dir.symlink_metadata()?.is_dir(),
+        "INTEGRITY_ERROR: invalid index directory"
+    );
+    let mut records = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        ensure!(
+            entry.file_type()?.is_file() && path.extension().is_some_and(|x| x == "toml"),
+            "CATALOG_INVALID: unexpected index entry"
+        );
+        let name = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .context("CATALOG_INVALID: invalid filename")?;
+        records.push(registry::parse_index(name, &crate::read_metadata(&path)?)?);
+    }
+    records.sort_by(|a, b| a.package.name.cmp(&b.package.name));
+    registry::validate_paths(&records)?;
+    Ok(records)
+}
+
+#[derive(Default)]
+struct Evidence {
+    verified_tags: usize,
+    unchecked_tags: Vec<Value>,
+    verified_assets: Vec<Value>,
+    unchecked_assets: Vec<Value>,
+}
+
+impl Evidence {
+    fn check(
+        &mut self,
+        ctx: &Context,
+        root: &Path,
+        git_dir: Option<&Path>,
+        assets: Option<&Path>,
+        name: &str,
+        release: &registry::Release,
+    ) -> Result<()> {
+        let limits = registry::limits(ctx)?;
+        if let Some(dir) = git_dir {
+            ensure!(
+                tag_commit(root, &release.tag)? == release.commit,
+                "IMMUTABLE_RELEASE_CHANGED: tag mismatch"
+            );
+            if release.git_source {
+                let m =
+                    registry::validated_git_payload(dir, &release.commit, &release.path, limits)?;
+                registry::check_release_manifest(release, name, &m, None)?;
+            }
+            self.verified_tags += 1;
+        } else {
+            self.unchecked_tags
+                .push(json!({"package":name,"tag":release.tag}));
+        }
+        for a in &release.artifacts {
+            let item = json!({"package":name,"tag":release.tag,"platform":a.platform,"asset":a.asset,"sha256":a.sha256});
+            let supplied = assets.map(|dir| dir.join(&a.asset));
+            let local = match supplied {
+                Some(path) if present(&path)? => Some(path),
+                _ => None,
+            };
+            let path = if let Some(path) = local {
+                path
+            } else {
+                registry::check_artifact_cache(ctx)?;
+                let cached = ctx
+                    .cache
+                    .join("artifacts")
+                    .join(format!("{}.tar.gz", a.sha256));
+                if !present(&cached)? {
+                    self.unchecked_assets.push(item);
+                    continue;
+                }
+                cached
+            };
+            let stage = tempfile::tempdir()?;
+            registry::unpack_verified_archive(&path, a, stage.path(), limits)?;
+            let m = registry::validate_payload(stage.path())?;
+            registry::check_release_manifest(release, name, &m, Some(a))?;
+            self.verified_assets.push(item);
+        }
+        Ok(())
+    }
+
+    fn report(self) -> Value {
+        json!({"verified_tags":self.verified_tags,"unchecked_tags":self.unchecked_tags,
+               "assets_checked":!self.verified_assets.is_empty() && self.unchecked_assets.is_empty(),
+               "verified_assets":self.verified_assets,"unchecked_assets":self.unchecked_assets})
+    }
+}
+
+fn present(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn asset_dir(p: &Value) -> Result<Option<&Path>> {
+    let Some(value) = p.get("asset_dir") else {
+        return Ok(None);
+    };
+    let path = Path::new(
+        value
+            .as_str()
+            .context("INVALID_PARAMS: asset_dir must be a directory")?,
+    );
+    ensure!(
+        path.symlink_metadata()?.is_dir(),
+        "INVALID_PARAMS: invalid asset directory"
+    );
+    Ok(Some(path))
+}
+
+fn index(ctx: &Context, path: &Path, tag: &str, assets: Option<&Path>) -> Result<Value> {
+    // An asset-only source tree can have no directory at its historical package path.
+    let path = std::path::absolute(path)?;
+    let parent = path
+        .ancestors()
+        .find(|p| p.is_dir())
+        .context("INVALID_PARAMS: path has no parent")?;
+    let root = String::from_utf8(git(parent, &["rev-parse", "--show-toplevel"])?)?;
+    let root = Path::new(root.trim_end_matches('\n'));
+    let path = parent.canonicalize()?.join(path.strip_prefix(parent)?);
     let rel = path
         .strip_prefix(root)?
         .to_str()
-        .context("INVALID_PARAMS: path encoding")?;
+        .context("INVALID_PARAMS: path encoding")?
+        .trim_end_matches('/');
     registry::safe_path(rel)?;
     let commit = tag_commit(root, tag)?;
-    let m = registry::parse_manifest(&git(
-        root,
-        &["cat-file", "blob", &format!("{commit}:{rel}/package.toml")],
-    )?)?;
-    let name = &m.package.name;
+    let objects = git_dir(root)?;
     let doc = registry::parse_registry(&crate::read_metadata(&root.join("registry.toml"))?)?;
     let dir = root.join(doc.index.path);
     ensure!(
@@ -173,6 +299,24 @@ fn index(path: &Path, tag: &str) -> Result<Value> {
     );
     let index_lock = File::open(&dir)?;
     index_lock.lock()?;
+    let mut catalog = records(&dir)?;
+    if let Some((name, existing)) = catalog.iter().find_map(|r| {
+        r.releases
+            .iter()
+            .find(|v| v.tag == tag && v.path == rel)
+            .map(|release| (&r.package.name, release))
+    }) {
+        let mut evidence = Evidence::default();
+        evidence.check(ctx, root, Some(&objects), assets, name, existing)?;
+        let mut report = evidence.report();
+        report["index"] = json!(dir.join(format!("{name}.toml")));
+        report["commit"] = json!(commit);
+        report["tag"] = json!(tag);
+        return Ok(report);
+    }
+
+    let m = registry::validated_git_payload(&objects, &commit, rel, registry::limits(ctx)?)?;
+    let name = &m.package.name;
     let dst = dir.join(format!("{name}.toml"));
     let platforms = m
         .compatibility
@@ -185,100 +329,92 @@ fn index(path: &Path, tag: &str) -> Result<Value> {
                 format!("linux-{a}")
             }
         })
-        .collect::<Vec<_>>();
-    let proposed = json!({"version":m.package.version,"tag":tag,"commit":commit,"path":rel,"prerelease":!semver::Version::parse(&m.package.version)?.pre.is_empty(),"yanked":false,"git_source":true,"platforms":platforms,"kern":m.compatibility.kern,"runtime_api":m.compatibility.runtime_api});
-    let mut record = match fs::symlink_metadata(&dst) {
-        Ok(meta) => {
-            ensure!(meta.is_file(), "INTEGRITY_ERROR: unsafe index entry");
-            serde_json::to_value(registry::parse_index(name, &crate::read_metadata(&dst)?)?)?
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            json!({"schema":1,"package":{"name":name,"description":m.package.description,"category":m.package.category,"tags":m.package.tags,"path":rel},"tracking":{"default":"release","branches":[],"default_distribution":"git"},"releases":[]})
-        }
-        Err(e) => return Err(e.into()),
+        .collect();
+    let release = registry::Release {
+        version: m.package.version.clone(),
+        tag: tag.into(),
+        commit: commit.clone(),
+        path: rel.into(),
+        prerelease: !semver::Version::parse(&m.package.version)?.pre.is_empty(),
+        yanked: false,
+        git_source: true,
+        platforms,
+        kern: m.compatibility.kern.clone(),
+        runtime_api: m.compatibility.runtime_api,
+        artifacts: vec![],
     };
-    let releases = record["releases"]
-        .as_array_mut()
-        .context("CATALOG_INVALID: releases expected")?;
-    if let Some(old) = releases.iter().find(|r| r["version"] == m.package.version) {
+    registry::check_release_manifest(&release, name, &m, None)?;
+    let mut record = if let Some(position) = catalog.iter().position(|r| &r.package.name == name) {
+        let existing = catalog.remove(position);
         ensure!(
-            proposed
-                .as_object()
-                .unwrap()
+            existing
+                .releases
                 .iter()
-                .all(|(k, v)| k == "yanked" || old[k] == *v),
-            "IMMUTABLE_RELEASE_CHANGED: version already indexed"
+                .all(|v| v.version != release.version && v.tag != tag),
+            "IMMUTABLE_RELEASE_CHANGED: version or tag already indexed"
         );
+        toml::from_str::<toml::Table>(std::str::from_utf8(&crate::read_metadata(&dst)?)?)?
     } else {
-        releases.push(proposed);
-    }
+        toml::Table::try_from(json!({
+            "schema":1,"package":{"name":name,"description":m.package.description,"category":m.package.category,
+                "tags":m.package.tags,"path":rel},"tracking":{"default":"release","branches":[],"default_distribution":"git"}
+        }))?
+    };
+    let mut entry = toml::Table::try_from(&release)?;
+    entry.remove("artifacts");
+    record
+        .entry("releases")
+        .or_insert_with(|| toml::Value::Array(vec![]))
+        .as_array_mut()
+        .context("CATALOG_INVALID: releases expected")?
+        .push(toml::Value::Table(entry));
     let body = toml::to_string_pretty(&record)?;
-    registry::parse_index(name, body.as_bytes())?;
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
+    catalog.push(registry::parse_index(name, body.as_bytes())?);
+    registry::validate_paths(&catalog)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(&dir)?;
     tmp.write_all(body.as_bytes())?;
     tmp.as_file().sync_all()?;
     tmp.persist(&dst)?;
+    index_lock.sync_all()?;
     Ok(json!({"index":dst,"commit":commit,"tag":tag}))
 }
-fn validate_repo(root: &Path) -> Result<Value> {
+
+fn validate_repo(ctx: &Context, root: &Path, assets: Option<&Path>) -> Result<Value> {
     let doc = registry::parse_registry(&crate::read_metadata(&root.join("registry.toml"))?)?;
-    let mut records = Vec::new();
-    let mut tags = 0;
-    let dir = root.join(doc.index.path);
-    ensure!(
-        dir.symlink_metadata()?.is_dir(),
-        "INTEGRITY_ERROR: unsafe index directory"
-    );
-    let git_available = git(root, &["rev-parse", "--git-dir"]).is_ok();
-    for e in fs::read_dir(dir)? {
-        let e = e?;
-        let path = e.path();
-        ensure!(
-            e.file_type()?.is_file() && path.extension().is_some_and(|x| x == "toml"),
-            "CATALOG_INVALID: unexpected index entry"
-        );
-        let name = path
-            .file_stem()
-            .and_then(|s| s.to_str())
-            .context("CATALOG_INVALID: invalid filename")?;
-        let r = registry::parse_index(name, &crate::read_metadata(&path)?)?;
-        let mut package_dir = root.to_path_buf();
-        for part in Path::new(&r.package.path).components() {
-            package_dir.push(part);
+    let records = records(&root.join(doc.index.path))?;
+    let objects = if root.join(".git").try_exists()? {
+        Some(git_dir(root)?)
+    } else {
+        None
+    };
+    let mut evidence = Evidence::default();
+    for r in &records {
+        let name = &r.package.name;
+        if !r.tracking.branches.is_empty() {
+            let mut dir = root.to_path_buf();
+            for component in Path::new(&r.package.path).components() {
+                dir.push(component);
+                ensure!(
+                    dir.symlink_metadata()?.is_dir(),
+                    "INTEGRITY_ERROR: invalid package directory"
+                );
+            }
+            payload::check_limits(&dir, registry::limits(ctx)?)?;
+            let m = registry::validate_payload(&dir)?;
             ensure!(
-                package_dir.symlink_metadata()?.is_dir(),
-                "INTEGRITY_ERROR: invalid package directory"
+                &m.package.name == name,
+                "CATALOG_INVALID: package name mismatch"
             );
         }
-        let m = registry::validate_payload(&package_dir)?;
-        ensure!(
-            m.package.name == name,
-            "CATALOG_INVALID: package name mismatch"
-        );
-        if git_available {
-            for release in &r.releases {
-                ensure!(
-                    tag_commit(root, &release.tag)? == release.commit,
-                    "IMMUTABLE_RELEASE_CHANGED: tag mismatch"
-                );
-                let m = registry::parse_manifest(&git(
-                    root,
-                    &[
-                        "cat-file",
-                        "blob",
-                        &format!("{}:{}/package.toml", release.commit, release.path),
-                    ],
-                )?)?;
-                registry::check_release_manifest(release, name, &m)?;
-                tags += 1;
-            }
+        for release in &r.releases {
+            evidence.check(ctx, root, objects.as_deref(), assets, name, release)?;
         }
-        records.push(r);
     }
-    registry::validate_paths(&records)?;
-    Ok(
-        json!({"registry_id":doc.registry.id,"packages":records.len(),"verified_tags":tags,"git_available":git_available,"assets_checked":false}),
-    )
+    let mut report = evidence.report();
+    report["registry_id"] = json!(doc.registry.id);
+    report["packages"] = json!(records.len());
+    report["git_available"] = json!(objects.is_some());
+    Ok(report)
 }
 pub fn plan_install(ctx: &Context, p: &Value) -> Result<Value> {
     let path = Path::new(field(p, "path")?).canonicalize()?;
@@ -304,11 +440,7 @@ pub fn call(ctx: &Context, method: &str, p: &Value) -> Result<Value> {
         "dev.pack" => {
             registry::validate_payload(path)?;
             let out = Path::new(field(p, "output")?);
-            payload::pack(path, out)?;
-            let mut f = File::open(out)?;
-            let mut h = Sha256::new();
-            let size = io::copy(&mut f, &mut h)?;
-            Ok(json!({"path":out,"size":size,"sha256":hex::encode(h.finalize())}))
+            payload::pack_validated(path, out, registry::limits(ctx)?)
         }
         "dev.repo.init" => {
             fs::create_dir_all(path)?;
@@ -329,8 +461,8 @@ pub fn call(ctx: &Context, method: &str, p: &Value) -> Result<Value> {
             write_new(&path.join("registry.toml"), format!("schema = 1\n\n[registry]\nid = \"{id}\"\nname = \"Local utilities\"\n\n[index]\npath = \"index\"\n").as_bytes(),0o644)?;
             Ok(json!({"path":path,"registry_id":id}))
         }
-        "dev.repo.validate" => validate_repo(path),
-        "dev.repo.index" => index(path, field(p, "tag")?),
+        "dev.repo.validate" => validate_repo(ctx, path, asset_dir(p)?),
+        "dev.repo.index" => index(ctx, path, field(p, "tag")?, asset_dir(p)?),
         _ => bail!("METHOD_NOT_FOUND: unknown developer command"),
     }
 }
