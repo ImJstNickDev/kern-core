@@ -615,7 +615,7 @@ pub fn entries(cache: &Path, tree: &str, recursive: bool, max_files: usize) -> R
     }
     Ok(out)
 }
-pub fn extract(cache: &Path, tree: &str, dest: &Path, limits: Limits) -> Result<()> {
+pub fn payload_entries(cache: &Path, tree: &str, limits: Limits) -> Result<Vec<Entry>> {
     let files = entries(cache, tree, true, limits.files)?;
     let total = files
         .iter()
@@ -625,7 +625,10 @@ pub fn extract(cache: &Path, tree: &str, dest: &Path, limits: Limits) -> Result<
         total <= limits.payload_bytes,
         "INTEGRITY_ERROR: payload exceeds configured size limit"
     );
-    for e in files {
+    Ok(files)
+}
+pub fn extract(cache: &Path, tree: &str, dest: &Path, limits: Limits) -> Result<()> {
+    for e in payload_entries(cache, tree, limits)? {
         let path = dest.join(&e.name);
         fs::DirBuilder::new()
             .recursive(true)

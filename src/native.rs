@@ -45,6 +45,8 @@ pub enum Tracking {
     #[default]
     PublishedDefault,
     Branch(String),
+    /// Change the distribution while keeping an installed release selector.
+    Distribution(Distribution),
     Release {
         distribution: Option<Distribution>,
         prerelease: bool,
@@ -79,6 +81,7 @@ impl Selection {
         let mut p = json!({"id":self.id,"offline":self.offline,"allow_yanked":self.allow_yanked,"allow_rewind":self.allow_rewind});
         match &self.tracking {
             Tracking::PublishedDefault => {}
+            Tracking::Distribution(distribution) => p["distribution"] = json!(distribution),
             Tracking::Branch(branch) => p["branch"] = json!(branch),
             Tracking::Release {
                 distribution,
@@ -277,7 +280,24 @@ pub struct CollectionEntry {
     pub kind: Option<String>,
 }
 #[derive(Clone, Debug, Deserialize)]
+pub struct SourceWork {
+    pub status: String,
+    pub last_refresh: Option<i64>,
+    pub alias: String,
+    pub mode: String,
+    pub catalog_ref: String,
+    pub catalog_commit: String,
+    pub error: Option<String>,
+}
+#[derive(Clone, Debug, Deserialize)]
 pub struct PlanPreview {
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub missing_dependencies: Vec<String>,
+    pub dependency_check: Option<String>,
+    #[serde(default)]
+    pub source_work: Vec<SourceWork>,
     #[serde(rename = "_target")]
     pub target: Option<RevisionTarget>,
     #[serde(rename = "_batch", default)]
@@ -307,6 +327,7 @@ pub struct ChangePlan {
 pub enum OperationState {
     Running,
     Succeeded,
+    Partial,
     Failed,
     Cancelled,
 }
@@ -332,6 +353,8 @@ pub struct ItemResult {
 #[derive(Clone, Debug, Deserialize)]
 pub struct ChangeResult {
     #[serde(default)]
+    pub warnings: Vec<String>,
+    #[serde(default)]
     pub partial_failure: bool,
     #[serde(default)]
     pub items: Vec<ItemResult>,
@@ -344,6 +367,8 @@ pub struct ChangeResult {
 pub struct Operation {
     pub operation_id: Uuid,
     pub status: OperationState,
+    pub started_at: Option<i64>,
+    pub completed_at: Option<i64>,
     pub result: Option<ChangeResult>,
     pub error: Option<OperationError>,
 }
@@ -374,8 +399,37 @@ pub struct ActiveTracking {
     pub source_ref: String,
     pub selector: String,
 }
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Publication {
+    Published,
+    Unpublished,
+    Stale,
+    Disabled,
+    Removed,
+    Dev,
+}
+#[derive(Clone, Debug, Deserialize)]
+pub struct BranchObservation {
+    pub branch: String,
+    pub commit: Option<String>,
+    pub checked_at: Option<i64>,
+    pub status: String,
+}
+#[derive(Clone, Debug, Deserialize)]
+pub struct CachedCandidate {
+    pub commit: String,
+    pub tree: String,
+    pub version: String,
+    pub update_available: Option<bool>,
+}
 #[derive(Clone, Debug, Deserialize)]
 pub struct InstalledPackage {
+    pub publication: Publication,
+    pub source: Option<RepositoryInfo>,
+    pub releases: Vec<Release>,
+    pub known_releases: Vec<Release>,
+    pub last_observation: Option<BranchObservation>,
     pub id: String,
     pub registry_id: Uuid,
     pub declared_version: String,
@@ -410,6 +464,8 @@ pub enum PackageInfo {
 }
 #[derive(Clone, Debug, Deserialize)]
 pub struct RepositoryInfo {
+    pub error: Option<String>,
+    pub last_refresh: Option<i64>,
     pub uuid: Uuid,
     pub alias: String,
     pub url: String,
@@ -427,10 +483,20 @@ pub enum UpdateStatus {
     Dev,
     Available,
     UpToDate,
+    Stale,
+    Unknown,
     Blocked,
 }
 #[derive(Clone, Debug, Deserialize)]
 pub struct Update {
+    pub publication: Publication,
+    pub source: Option<RepositoryInfo>,
+    pub last_observation: Option<BranchObservation>,
+    pub cached_candidate: Option<CachedCandidate>,
+    #[serde(default)]
+    pub missing_dependencies: Vec<String>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
     pub id: String,
     pub status: UpdateStatus,
     pub update_available: Option<bool>,

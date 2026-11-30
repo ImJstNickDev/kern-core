@@ -135,6 +135,49 @@ pub(crate) fn diagnose_bindings(ctx: &Context) -> Result<Vec<Value>> {
         Ok(json!({"uuid":uuid,"alias":alias,"origin":origin,"auth":auth,"binding_matches":matches,"status":r.info()["status"]}))
     }).collect()
 }
+/// Read the cached publication through the original UUID, including tombstoned sources.
+pub(crate) fn bound_catalog(ctx: &Context, uuid: &str, name: &str, branch: &str) -> Result<Value> {
+    let raw: String = ctx.db.query_row(
+        "SELECT record FROM repositories WHERE uuid=?",
+        [uuid],
+        |r| r.get(0),
+    )?;
+    let repo: Repository = serde_json::from_str(&raw)?;
+    let index = repo
+        .snapshot
+        .records
+        .iter()
+        .find(|i| i.package.name == name);
+    let publication = if repo.removed {
+        "removed"
+    } else if !repo.enabled {
+        "disabled"
+    } else if repo.stale {
+        "stale"
+    } else if index.is_some() {
+        "published"
+    } else {
+        "unpublished"
+    };
+    let releases = index.map_or(&[][..], |i| i.releases.as_slice());
+    let mut source = repo.info();
+    source["observed_head"] = json!(repo.snapshot.refs.get(&format!("heads/{branch}")));
+    Ok(json!({"publication":publication,"source":source,"releases":releases}))
+}
+/// Retain the last accepted metadata for versions withdrawn from the current catalog.
+pub(crate) fn known_releases(ctx: &Context, uuid: &str, name: &str) -> Result<Vec<Release>> {
+    let mut stmt = ctx
+        .db
+        .prepare("SELECT release FROM release_ledger WHERE uuid=? AND name=?")?;
+    let mut releases = stmt
+        .query_map(params![uuid, name], |row| row.get::<_, String>(0))?
+        .map(|r| Ok(serde_json::from_str::<Release>(&r?)?))
+        .collect::<Result<Vec<_>>>()?;
+    releases.sort_by_cached_key(|r| {
+        std::cmp::Reverse(semver::Version::parse(&r.version).expect("validated version"))
+    });
+    Ok(releases)
+}
 fn all(ctx: &Context) -> Result<Vec<Repository>> {
     let mut q = ctx
         .db
@@ -672,6 +715,9 @@ pub fn call(ctx: &Context, method: &str, p: &Value) -> Result<Value> {
         }
         _ => bail!("METHOD_NOT_FOUND: unknown repository operation"),
     }
+}
+pub(crate) fn has_cached_objects(ctx: &Context, uuid: &str) -> Result<bool> {
+    Ok(cache_dir(ctx, uuid)?.join("HEAD").try_exists()?)
 }
 pub fn is_ancestor(ctx: &Context, uuid: &str, old: &str, new: &str) -> Result<bool> {
     transport::is_ancestor(&cache_dir(ctx, uuid)?, old, new)
