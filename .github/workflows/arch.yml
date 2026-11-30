@@ -1,0 +1,31 @@
+name: Arch package
+on:
+  pull_request:
+    paths:
+      - packaging/arch/**
+      - .github/workflows/arch.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  makepkg:
+    runs-on: ubuntu-latest
+    container: archlinux:base
+    steps:
+      - name: Install build tools
+        run: pacman -Syu --noconfirm --needed base-devel git rust python
+      - uses: actions/checkout@v4
+      - name: Build and verify the recipe as a regular user
+        run: |
+          useradd --create-home builder
+          install -o builder -g builder -m 644 packaging/arch/PKGBUILD /home/builder/PKGBUILD
+          cd /home/builder
+          runuser -u builder -- makepkg --noconfirm
+          package=$(find /home/builder -maxdepth 1 -name 'kern-core-[0-9]*-x86_64.pkg.tar.*' -print -quit)
+          test -n "$package"
+          bsdtar -tf "$package" | sort > contents
+          for file in usr/bin/kern usr/share/licenses/kern-core/THIRD-PARTY-NOTICES.txt usr/share/fish/vendor_completions.d/kern.fish; do
+            grep -Fx "$file" contents
+          done
+          bsdtar -xf "$package" usr/bin/kern
+          ./usr/bin/kern --version

@@ -1,10 +1,12 @@
 pkgname=kern-core
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc='Install and run independent utilities from Git repositories'
 arch=('x86_64')
 url='https://github.com/ImJstNickDev/kern-core'
 license=('MIT')
+# GCC LTO objects from bundled C libraries cannot be linked by rust-lld.
+options=('!lto')
 depends=('git' 'gcc-libs' 'glibc')
 makedepends=('cargo' 'python')
 checkdepends=('bash')
