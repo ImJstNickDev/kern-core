@@ -182,6 +182,12 @@ enum Answer {
     Failure(String),
     QueryFailed(u64, String),
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadState {
+    Initial,
+    Ready,
+    Refreshing,
+}
 struct App {
     page: usize,
     row: usize,
@@ -190,7 +196,7 @@ struct App {
     dialog: Dialog,
     status: String,
     generation: u64,
-    loading: bool,
+    read_state: ReadState,
     busy: bool,
     op: Option<String>,
     search: String,
@@ -327,7 +333,7 @@ impl App {
             dialog: Dialog::None,
             status: "Reading local state".into(),
             generation: 0,
-            loading: false,
+            read_state: ReadState::Initial,
             busy: false,
             op: None,
             search: String::new(),
@@ -362,7 +368,9 @@ impl App {
     fn refresh(&mut self) {
         self.generation += 1;
         let generation = self.generation;
-        self.loading = true;
+        if self.read_state == ReadState::Ready {
+            self.read_state = ReadState::Refreshing;
+        }
         self.last_refresh = Instant::now();
         let page = self.page;
         let mut filters = json!({"query":self.search});
@@ -428,6 +436,7 @@ impl App {
         self.scroll = 0;
         self.focus = false;
         self.rows.clear();
+        self.read_state = ReadState::Initial;
         self.dialog = Dialog::None;
         self.status.clear();
         self.refresh()
@@ -468,13 +477,13 @@ impl App {
                     self.row = selected
                         .and_then(|v| self.rows.iter().position(|r| name(r) == v))
                         .unwrap_or(self.row.min(self.rows.len().saturating_sub(1)));
-                    self.loading = false;
+                    self.read_state = ReadState::Ready;
                     if self.status == "Reading local state" {
                         self.status.clear()
                     }
                 }
                 Answer::QueryFailed(id, e) if id == self.generation => {
-                    self.loading = false;
+                    self.read_state = ReadState::Ready;
                     self.status = super::safe(&e);
                 }
                 Answer::QueryFailed(..) | Answer::Rows(..) => {}
@@ -965,7 +974,7 @@ pub(super) fn show() -> Result<()> {
     while !quit.load(Ordering::Relaxed) {
         app.process();
         app.poll_operation();
-        if !app.loading
+        if app.read_state == ReadState::Ready
             && !app.busy
             && matches!(app.dialog, Dialog::None)
             && app.last_refresh.elapsed() > Duration::from_secs(3)

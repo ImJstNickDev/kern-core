@@ -1,4 +1,18 @@
 use std::process::Command;
+
+#[test]
+fn background_refresh_preserves_empty_views_and_observes_external_changes() {
+    let status = Command::new("python3")
+        .args([
+            "-c",
+            include_str!("tui_refresh.py"),
+            env!("CARGO_BIN_EXE_kern"),
+        ])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
 #[test]
 fn interactive_store_navigates_by_keyboard_and_restores_terminal() {
     let bin = option_env!("CARGO_BIN_EXE_kern").unwrap_or("target/debug/kern");

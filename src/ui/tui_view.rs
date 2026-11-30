@@ -203,7 +203,7 @@ pub(super) fn draw(f: &mut Frame, a: &App) {
             PAGES[a.page].to_owned()
         };
         if a.rows.is_empty() {
-            let empty = if a.loading {
+            let empty = if a.read_state == super::ReadState::Initial {
                 "Reading local state…"
             } else {
                 match a.page {
