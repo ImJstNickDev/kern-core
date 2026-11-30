@@ -140,6 +140,27 @@ branches=["main"]
         self.assertEqual(new["tracking"]["selector"], "0.2.0")
         self.assertTrue(new["pinned"])
 
+    def test_rolling_release_requires_opt_in_for_prereleases(self):
+        for name in ("alpha", "beta"):
+            manifest = self.pkg(name) / "package.toml"
+            manifest.write_text(
+                manifest.read_text().replace(
+                    'version = "0.1.0"', 'version = "0.2.0-rc.1"'
+                )
+            )
+        self.publish("0.2.0-rc.1")
+        self.refresh()
+        self.install("alpha", "--release")
+        self.assertEqual(self.cli("info", "alpha")["declared_version"], "0.1.0")
+        self.cli("track", "alpha", "--release", "--prerelease", "--yes")
+        prerelease = self.cli("info", "alpha")
+        self.assertEqual(prerelease["declared_version"], "0.2.0-rc.1")
+        self.assertTrue(prerelease["tracking"]["prerelease"])
+        self.cli("track", "alpha", "--distribution", "git", "--yes")
+        self.assertEqual(
+            self.cli("info", "alpha")["active_revision"], prerelease["active_revision"]
+        )
+
     def test_yanked_pin_and_rollback(self):
         self.install("alpha", "--version", "0.1.0")
         self.cli("track", "alpha", "--branch", "main", "--yes")
