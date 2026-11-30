@@ -35,6 +35,24 @@ def notice_files(package):
         yield path.relative_to(root).as_posix(), body
 
 
+def release_dependencies(metadata, target):
+    # Cargo tree applies the build's feature selection, including features that
+    # differ between normal and test dependencies on the same crate.
+    tree = subprocess.check_output([
+        "cargo", "tree", "--locked", "--target", target, "--edges", "normal,build",
+        "--prefix", "none", "--format", "{p}",
+    ], text=True)
+    by_version = {}
+    for package in metadata["packages"]:
+        by_version.setdefault((package["name"], package["version"]), []).append(package["id"])
+    selected = set()
+    for line in tree.splitlines():
+        name, version, *_ = line.split()
+        # If two sources publish the same name and version, retain both notices.
+        selected.update(by_version[(name, version.removeprefix("v"))])
+    return selected.difference(metadata["workspace_members"])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target", required=True, help="Rust target triple of the binary")
@@ -44,7 +62,7 @@ def main():
         "cargo", "metadata", "--locked", "--format-version", "1",
         "--filter-platform", args.target,
     ]))
-    external = {node["id"] for node in metadata["resolve"]["nodes"]} - set(metadata["workspace_members"])
+    external = release_dependencies(metadata, args.target)
     packages = sorted(
         (p for p in metadata["packages"] if p["id"] in external),
         key=lambda p: (p["name"], p["version"], p["source"] or ""),
