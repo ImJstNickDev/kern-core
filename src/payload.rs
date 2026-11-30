@@ -15,6 +15,15 @@ use std::{
 };
 use tar::{Archive, Builder, Header};
 use walkdir::WalkDir;
+/// Preserve document layout while removing terminal and bidirectional controls.
+pub(crate) fn readme_text(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(bytes)
+        .chars()
+        .filter(|c| matches!(c, '\n' | '\t') || (!c.is_control()
+            && !matches!(*c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')))
+        .collect()
+}
+
 fn root_fd(path: &Path) -> Result<OwnedFd> {
     Ok(rustix::fs::open(
         path,

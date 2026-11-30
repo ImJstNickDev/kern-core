@@ -1,17 +1,14 @@
 """Exercise one synthetic, local release through the public stdio, PTY and CLI boundaries."""
-import fcntl
 import json
 import os
 from pathlib import Path
-import pty
 import select
-import signal
-import struct
 import subprocess
 import sys
 import tempfile
-import termios
 import time
+
+from tui_session import tui
 
 
 def workflow(base, binary):
@@ -71,70 +68,60 @@ def workflow(base, binary):
                 assert time.monotonic() < until, r
                 time.sleep(0.02)
 
-            master, slave = pty.openpty()
-            fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 38, 124, 0, 0))
-            original = termios.tcgetattr(slave)
-            proc = subprocess.Popen([binary, "tui"], env=env, stdin=slave, stdout=slave, stderr=slave)
-            width = 124
-            def wait_text(token):
-                nonlocal width
-                redraw_at = time.monotonic() + 0.4
-                buf = b""
-                deadline = time.monotonic() + 5
-                while time.monotonic() < deadline:
-                    if select.select([master], [], [], 0.1)[0]:
-                        buf += os.read(master, 65536)
-                        if token in buf:
-                            return
-                    if proc.poll() is not None:
-                        break
-                    if time.monotonic() >= redraw_at:
-                        # Ratatui can leave unchanged characters in place. Request
-                        # a full frame before deciding that a label is absent.
-                        width = 249 - width
-                        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 38, width, 0, 0))
-                        proc.send_signal(signal.SIGWINCH)
-                        redraw_at = time.monotonic() + 0.4
-                raise AssertionError((token, buf[-1800:]))
-            try:
-                wait_text(b"Dashboard")
-                os.write(master, b"2")
+            with tui(binary, env, base) as terminal:
+                wait_text = terminal.wait
+                terminal.key(b"2")
                 wait_text(b"sample-repo/sample")
-                os.write(master, b"a")
+                terminal.key(b"a")
                 wait_text(b"Install")
-                os.write(master, b"j\r")
+                terminal.key(b"j\r")
                 wait_text(b"Latest release")
-                os.write(master, b"\r")
+                terminal.key(b"\r")
                 wait_text(b"Apply this exact plan?")
                 assert not rpc("packages.list")["result"]["items"]
-                os.write(master, b"y")
+                terminal.key(b"y")
                 wait_text(b"succeeded")
-                os.write(master, b"3")
+                terminal.key(b"3")
                 wait_text(b"sample-repo/sample")
-                os.write(master, b"a")
+                terminal.key(b"a")
                 wait_text(b"Run default command")
-                os.write(master, b"j\r")
+                terminal.key(b"j\r")
                 wait_text(b"SAMPLE-RAN")
-                os.write(master, b"7")
+                terminal.key(b"7")
                 wait_text(b"Paths")
-                os.write(master, b"a")
+                terminal.key(b"a")
                 wait_text(b"Network timeout")
-                os.write(master, b"j\r")
+                terminal.key(b"j\r")
                 wait_text(b"Seconds")
-                os.write(master, b"\x7f\x7f42\r")
+                terminal.key(b"\x7f\x7f42\r")
                 wait_text(b"Apply this exact plan?")
-                os.write(master, b"y")
+                terminal.key(b"y")
                 wait_text(b"succeeded")
                 assert rpc("config.get")["result"]["settings"]["network"]["timeout_seconds"] == 42
-                os.write(master, b"q")
-                assert proc.wait(5) == 0
-                assert termios.tcgetattr(slave) == original
-            finally:
-                if proc.poll() is None:
-                    proc.kill()
-                    proc.wait()
-                os.close(master)
-                os.close(slave)
+                manifest = pkg / "package.toml"
+                manifest.write_text(manifest.read_text().replace('version = "0.1.0"', 'version = "0.2.0"'))
+                git("add", "packages")
+                git("commit", "-m", "New sample version")
+                git("tag", "sample/v0.2.0")
+                cli("dev", "repo", "index", pkg, "--tag", "sample/v0.2.0")
+                git("add", "index")
+                git("commit", "-m", "Index next tagged version")
+                cli("repo", "refresh", "sample-repo", "--yes")
+                terminal.key(b"4")
+                wait_text(b"sample-repo/sample")
+                terminal.key(b"a")
+                wait_text(b"Update selected package")
+                terminal.key(b"j\r")
+                if wait_text(b"Update options", b"Apply this exact plan?") == b"Update options":
+                    terminal.key(b"\r")
+                    wait_text(b"Apply this exact plan?")
+                assert rpc("packages.info", {"id":"sample"})["result"]["version"] == "0.1.0"
+                cli("update", "sample-repo/sample", "--yes")
+                after_cli = rpc("packages.history", {"id":"sample"})["result"]["items"]
+                terminal.key(b"y")
+                wait_text(b"PLAN_STALE")
+                assert rpc("packages.history", {"id":"sample"})["result"]["items"] == after_cli
+                assert rpc("packages.info", {"id":"sample"})["result"]["version"] == "0.2.0"
 
             assert cli("sample", "--help", "--json", "", b"\xff") == b"--help\0--json\0\0\xff\0"
             result = rpc("runtime.run", {"id": "sample", "args": ["hello world", ""]})["result"]
