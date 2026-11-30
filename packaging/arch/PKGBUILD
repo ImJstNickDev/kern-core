@@ -1,5 +1,5 @@
 pkgname=kern-core
-pkgver=0.1.1
+pkgver=0.2.0
 pkgrel=1
 pkgdesc='Install and run independent utilities from Git repositories'
 arch=('x86_64')
