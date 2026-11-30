@@ -23,7 +23,7 @@ The baseline is core `14d168e` and utilities `566aec2`. The core's application c
 
 ## Acceptance matrix
 
-20 scenarios are verified and 13 are partial. **Verified** means the behavior in the evidence column ran successfully. **Partial** identifies a reproduced exception, a code-review finding, or a required case for which the evidence is incomplete.
+19 scenarios are verified and 14 are partial. **Verified** means the behavior in the evidence column ran successfully. **Partial** identifies a reproduced exception, a code-review finding, or a required case for which the evidence is incomplete.
 
 | ID | Result | Evidence and limits |
 | --- | --- | --- |
@@ -54,7 +54,7 @@ The baseline is core `14d168e` and utilities `566aec2`. The core's application c
 | K25 | Partial | Manually modified launchers are preserved. An update that removes an exported command is blocked at apply, but its plan can still succeed. A launcher whose dispatcher is absent is reported healthy. [Preflight][i15] · [Launcher diagnosis][i16] |
 | K26 | Verified | Ordinary uninstall preserved all four per-package XDG directories. Purge without consent failed. Explicit purge removed the owned directories and left other files in place. [Engine tests][engtests] |
 | K27 | Verified | Binary stdin, empty/spaced arguments, CWD, environment and exit status survived the CLI and shim paths. Installed execution succeeded offline. [Client workflow][clients] · [Utility tests][utiltests] |
-| K28 | Verified | A PTY exercised foreground job control, suspend/resume and Ctrl+C. The TUI ran a utility, returned to its screen and restored terminal attributes at exit. [Runtime PTY][runtimepty] · [Client workflow][clients] |
+| K28 | Partial | The TUI ran a utility and restored its terminal. The shell job-control test passed in 93 of 96 isolated runs. Two timed out waiting for the resumed child and one waiting for the shell prompt after Ctrl+C. The latter also occurred in Actions. The failing observation alone does not identify which process caused it. [Runtime PTY][runtimepty] · [Investigation][i27] |
 | K29 | Partial | RPC added a source, the TUI installed and ran a package, and the CLI used the same state. With 105 fixtures, both Store and Installed reached the final README. Full equivalent lifecycles across all adapters remain untested. Activity can display success even when every batch item failed. [Client workflow][clients] · [Parity][i18] |
 | K30 | Partial | Both noninteractive clients refused purge without the explicit approval and preserved the installation. They returned different symbolic codes. Core tests also cover stale plans and separate trust approval. [Parity][i18] |
 | K31 | Partial | Packed bytes reproduce, dev installs preserve dirty files as a snapshot, and the first index uses the tag's manifest. A broken historical entrypoint passed validation. A second index call on Kern's own release-only record failed with IO_ERROR, even for an unchanged tag. [Publisher tests][publisher] · [Historical tags][i23] · [Index round trip][i25] |
@@ -94,3 +94,4 @@ The utility suite passed seven Python tests, its Git provenance check and the pu
 [i23]: https://github.com/ImJstNickDev/kern-core/issues/23
 [i24]: https://github.com/ImJstNickDev/kern-core/issues/24
 [i25]: https://github.com/ImJstNickDev/kern-core/issues/25
+[i27]: https://github.com/ImJstNickDev/kern-core/issues/27
