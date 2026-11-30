@@ -16,7 +16,7 @@ The acceptance matrix links each requirement to its test. The tests that drive a
 
 ## Release checks on Linux x86_64
 
-An empty profile returned zero sources, available packages and installed packages through both CLI and stdio. The published v0.1.1 executable created a profile with two hello activations and an exported launcher. Opening the profile with the new executable upgraded SQLite from schema 1 to 2. The activation history matched, the launcher ran and rollback selected hello 1.0.0. The regular CI suite separately exercises a schema-1 fixture.
+An empty profile returned zero sources, available packages and installed packages through both CLI and stdio. The published v0.1.1 executable created a profile with two hello activations and an exported launcher. Opening the profile with the new executable upgraded SQLite from schema 1 to 2. The activation history matched, the launcher ran and rollback selected hello 1.0.0. The regular CI suite separately exercises a schema-1 fixture. Terminal captures at 116 × 32 and 52 × 20 showed the full and compact Installed layouts with the same package selected.
 
 Fish accepted the generated completion script on the release host. To repeat that check, pipe the output to the shell parser.
 

@@ -29,7 +29,7 @@ The first audit recorded 20 verified scenarios and 13 partial results. All 33 fi
 | K21 | A TUI confirmation held across a CLI update fails as stale. Trust and purge approvals remain bound to the reviewed plan. | [Shared-client workflow][shared], [transactions][tx] |
 | K22 | A running utility continues using its revision during update, uninstall and GC. Purge refuses a busy revision. | [Branch workflow][branch], [revision leases and lock order][restore] |
 | K23 | Path validation rejects absolute paths and parent components. Archive and Git staging reject disallowed entries and enforce resource limits. The workflow checks both the earlier active installation and a file outside the managed directories. | [Publisher workflows][publisher], [payload tests][payload], [registry tests][reg] |
-| K24 | The TUI renders marked-up README text as plain text. Human and JSON diagnostics, RPC results and stored history omit a synthetic marker supplied on provider stderr. | [Provider recovery][providers], [client workflows][clients], [registry tests][reg] |
+| K24 | The CLI, stdio and TUI preserve visible README text while stripping terminal and direction controls. CLI diagnostics, TUI Activity, RPC responses and stored history omit a marker supplied on provider stderr. | [Provider recovery][providers], [client workflows][clients], [registry tests][reg] |
 | K25 | Rename preserves launchers, modified files survive uninstall, and removing an exported command blocks a candidate. Doctor reports an absent dispatcher. | [Engine tests][pubtests], [lifecycle][engine], [dispatcher relocation][doctor] |
 | K26 | Uninstall keeps utility data. Explicit purge removes the owned directories and preserves unrelated files. | [Engine tests][pubtests], [client workflows][clients] |
 | K27 | The real hello preserves stdin bytes, argument boundaries, working directory and exit status. Installed execution and the launcher work offline. | [Official utility tests][utilities], [shared-client workflow][shared] |
@@ -37,7 +37,7 @@ The first audit recorded 20 verified scenarios and 13 partial results. All 33 fi
 | K29 | CLI, stdio and keyboard-driven TUI each complete a synthetic hello lifecycle in independent profiles. A separate test uses all three against the same state. | [Client workflows][clients], [shared-client workflow][shared], [wire contracts][contracts] |
 | K30 | Noninteractive trust, purge and rewind require reviewed consent. Refusals preserve the active state and give a domain error. | [Client workflows][clients], [transactions][tx] |
 | K31 | Packing reports both archive and payload digests. Indexing and validation examine exact tagged payloads. Repeating an index operation preserves prior immutable entries. A dirty dev installation is an independent snapshot. | [Publisher workflows][publisher], [engine tests][pubtests] |
-| K32 | Custom XDG roots isolate state. Removing the fetch cache leaves the installed command usable. Fish accepts the generated completions. | [Lifecycle][engine], [CLI tests][cli], [verification notes][live] |
+| K32 | Custom XDG roots isolate state. Removing the fetch cache leaves the installed command usable. Fish accepts the generated completions. | [Cache removal and execution][providers], [CLI tests][cli], [Fish syntax check][live] |
 | K33 | The public utility repository publishes only hello, with independent tags and CI pinned to a published core. Its integration check compares rebuilt, indexed and downloaded release bytes. | [Utility CI][uc], [official utility tests][utilities] |
 
 The automated fixtures use temporary Git repositories and SQLite databases, simulated provider commands and Linux PTYs. Live tests separately use github.com, a private fixture, SSH and gh. The tested host and published executable are Linux x86_64. Archive selection also used manifests for aarch64 on that host. GitHub Enterprise and native aarch64 execution were outside this run.
@@ -62,5 +62,5 @@ Kern runs installed code with the current user's permissions. Catalog identity a
 [payload]: ../tests/payload.rs
 [pty]: ../tests/runtime_pty.py
 [contracts]: ../tests/kapi_contract.rs
-[utilities]: https://github.com/ImJstNickDev/kern-utilities/tree/main/tests
-[uc]: https://github.com/ImJstNickDev/kern-utilities/tree/main/.github/workflows
+[utilities]: https://github.com/ImJstNickDev/kern-utilities/tree/51cb4f799c48e9e325f6fa32b5ade644b49baf2b/tests
+[uc]: https://github.com/ImJstNickDev/kern-utilities/tree/51cb4f799c48e9e325f6fa32b5ade644b49baf2b/.github/workflows
