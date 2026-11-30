@@ -6,6 +6,7 @@ pub mod dev {
     pub use crate::publisher::run;
     pub(crate) use crate::publisher::{call, install, plan_install};
 }
+mod diagnostics;
 mod engine;
 pub mod native;
 pub mod payload;
@@ -146,14 +147,13 @@ pub(crate) fn read_metadata(path: &Path) -> Result<Vec<u8>> {
 }
 impl Context {
     pub fn open() -> Result<Self> {
-        let home = env::var_os("HOME")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .context("IO_ERROR: absolute HOME required")?;
-        let config = xdg("XDG_CONFIG_HOME", &home, ".config");
-        let data = xdg("XDG_DATA_HOME", &home, ".local/share");
-        let state = xdg("XDG_STATE_HOME", &home, ".local/state");
-        let cache = xdg("XDG_CACHE_HOME", &home, ".cache");
+        let diagnostics::Paths {
+            config,
+            data,
+            state,
+            cache,
+            bin,
+        } = diagnostics::Paths::discover()?;
         for area in [&config, &data, &state, &cache] {
             private_dir(area)?;
         }
@@ -164,10 +164,6 @@ impl Context {
         ] {
             private_dir(&dir)?;
         }
-        let bin = env::var_os("KERN_BIN_DIR")
-            .map(PathBuf::from)
-            .filter(|p| p.is_absolute())
-            .unwrap_or_else(|| home.join(".local/bin"));
         let path = data.join("kern.db");
         secure_file(&path)?;
         let db = Connection::open_with_flags(

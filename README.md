@@ -59,6 +59,8 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"system.capabilities"}' | kern a
 
 Kern ships a Rust library, a CLI and a newline-framed JSON-RPC server. Each opens the same SQLite database. Rust consumers can import `kern_core::native` for typed package queries, selectors, plans and approvals. Run `cargo doc --open` for a working example. The server listens on its own stdin and writes responses on stdout. See the [protocol](docs/protocol.md) for a transaction example.
 
+For broken launchers, missing dependencies or a damaged database, consult the [diagnostic and restore procedure](docs/recovery.md).
+
 ## Publish a package
 
 ```sh
