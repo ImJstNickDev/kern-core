@@ -1,0 +1,659 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Kern stdio API v1 response",
+  "$defs": {
+    "artifact": {
+      "type": "object",
+      "properties": {
+        "platform": {"type": "string"},
+        "provider": {"type": "string"},
+        "asset": {"type": "string"},
+        "sha256": {"type": "string"},
+        "size": {"type": "integer"}
+      },
+      "required": ["platform", "provider", "asset", "sha256", "size"]
+    },
+    "release": {
+      "type": "object",
+      "properties": {
+        "version": {"type": "string"},
+        "tag": {"type": "string"},
+        "commit": {"type": "string"},
+        "path": {"type": "string"},
+        "kern": {"type": "string"},
+        "prerelease": {"type": "boolean"},
+        "yanked": {"type": "boolean"},
+        "git_source": {"type": "boolean"},
+        "runtime_api": {"type": "integer"},
+        "platforms": {"type": "array", "items": {"type": "string"}},
+        "artifacts": {"type": "array", "items": {"$ref": "#/$defs/artifact"}}
+      },
+      "required": [
+        "version",
+        "tag",
+        "commit",
+        "path",
+        "kern",
+        "prerelease",
+        "yanked",
+        "git_source",
+        "runtime_api",
+        "platforms",
+        "artifacts"
+      ]
+    },
+    "publishedTracking": {
+      "type": "object",
+      "properties": {
+        "default": {"enum": ["branch", "release"]},
+        "default_branch": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "default_distribution": {"enum": ["git", "artifact"]},
+        "branches": {"type": "array", "items": {"type": "string"}}
+      },
+      "required": ["default", "default_branch", "default_distribution", "branches"]
+    },
+    "activeTracking": {
+      "type": "object",
+      "properties": {
+        "kind": {"enum": ["release", "fixed", "branch", "dev"]},
+        "ref": {"type": "string"},
+        "selector": {"type": "string"},
+        "distribution": {"enum": ["git", "artifact", "local"]},
+        "prerelease": {"type": "boolean"}
+      },
+      "required": ["kind", "ref", "selector", "distribution"]
+    },
+    "repository": {
+      "type": "object",
+      "properties": {
+        "alias": {"type": "string"},
+        "url": {"type": "string"},
+        "auth": {"type": "string"},
+        "catalog_branch": {"type": "string"},
+        "catalog_ref": {"type": "string"},
+        "catalog_commit": {"type": "string"},
+        "status": {"type": "string"},
+        "name": {"type": "string"},
+        "publisher": {"type": "string"},
+        "uuid": {"type": "string", "format": "uuid"},
+        "enabled": {"type": "boolean"},
+        "stale": {"type": "boolean"},
+        "removed": {"type": "boolean"},
+        "error": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "last_refresh": {"type": "integer"}
+      },
+      "required": [
+        "alias",
+        "url",
+        "auth",
+        "catalog_branch",
+        "catalog_ref",
+        "catalog_commit",
+        "status",
+        "name",
+        "publisher",
+        "uuid",
+        "enabled",
+        "stale",
+        "removed",
+        "error",
+        "last_refresh"
+      ]
+    },
+    "catalogPackage": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "registry_id": {"type": "string", "format": "uuid"},
+        "name": {"type": "string"},
+        "description": {"type": "string"},
+        "category": {"type": "string"},
+        "path": {"type": "string"},
+        "origin": {"type": "string"},
+        "status": {"type": "string"},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "tracking": {"$ref": "#/$defs/publishedTracking"},
+        "releases": {"type": "array", "items": {"$ref": "#/$defs/release"}}
+      },
+      "required": [
+        "id",
+        "registry_id",
+        "name",
+        "description",
+        "category",
+        "path",
+        "origin",
+        "status",
+        "tags",
+        "tracking",
+        "releases"
+      ]
+    },
+    "installation": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "registry_id": {"type": "string", "format": "uuid"},
+        "active_revision": {"type": "string"},
+        "declared_version": {"type": "string"},
+        "commit": {"type": "string"},
+        "tree": {"type": "string"},
+        "digest": {"type": "string"},
+        "tracking": {"$ref": "#/$defs/activeTracking"},
+        "pinned": {"type": "boolean"},
+        "installed": {"const": true},
+        "manifest": {"type": "object"},
+        "missing_dependencies": {"type": "array", "items": {"type": "string"}},
+        "publication": {"enum": ["published", "stale", "unpublished", "dev", "removed", "disabled"]},
+        "releases": {"type": "array", "items": {"$ref": "#/$defs/release"}},
+        "known_releases": {"type": "array", "items": {"$ref": "#/$defs/release"}},
+        "source": {"anyOf": [{"$ref": "#/$defs/source"}, {"type": "null"}]},
+        "last_observation": {"anyOf": [{"$ref": "#/$defs/observation"}, {"type": "null"}]}
+      },
+      "required": [
+        "id",
+        "registry_id",
+        "active_revision",
+        "declared_version",
+        "commit",
+        "tree",
+        "digest",
+        "tracking",
+        "pinned",
+        "installed",
+        "manifest",
+        "missing_dependencies"
+      ]
+    },
+    "revision": {
+      "type": "object",
+      "properties": {
+        "revision": {"type": "string"},
+        "version": {"type": "string"},
+        "commit": {"type": "string"},
+        "tree": {"type": "string"},
+        "sequence": {"type": "integer"},
+        "timestamp": {"type": "integer"},
+        "available": {"type": "boolean"},
+        "policy": {"type": "object"}
+      },
+      "required": ["revision", "version", "commit", "tree", "sequence", "timestamp", "available", "policy"]
+    },
+    "shim": {
+      "type": "object",
+      "properties": {
+        "name": {"type": "string"},
+        "key": {"type": "string"},
+        "command": {"type": "string"},
+        "path": {"type": "string"},
+        "intact": {"type": "boolean"}
+      },
+      "required": ["name", "key", "command", "path", "intact"]
+    },
+    "update": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "status": {"enum": ["available", "up_to_date", "blocked", "stale", "unknown", "dev", "pinned"]},
+        "update_available": {"anyOf": [{"type": "boolean"}, {"type": "null"}]},
+        "error": {"type": "string"},
+        "publication": {"type": "string"},
+        "source": {"anyOf": [{"$ref": "#/$defs/source"}, {"type": "null"}]},
+        "last_observation": {"anyOf": [{"$ref": "#/$defs/observation"}, {"type": "null"}]},
+        "cached_candidate": {"anyOf": [{"type": "object"}, {"type": "null"}]}
+      },
+      "required": ["id", "status", "update_available"]
+    },
+    "operationError": {
+      "type": "object",
+      "properties": {"code": {"type": "string", "minLength": 1}, "message": {"type": "string"}},
+      "required": ["code", "message"]
+    },
+    "outcome": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "status": {"enum": ["succeeded", "failed", "skipped", "pending"]},
+        "result": {"type": "object"},
+        "error": {"anyOf": [{"type": "string"}, {"$ref": "#/$defs/operationError"}]},
+        "reason": {"type": "string"}
+      },
+      "required": ["id", "status"]
+    },
+    "target": {
+      "type": "object",
+      "properties": {
+        "uuid": {"type": "string"},
+        "name": {"type": "string"},
+        "commit": {"type": "string"},
+        "tree": {"type": "string"},
+        "distribution": {"type": "string"},
+        "policy": {"type": "string"},
+        "source_ref": {"type": "string"},
+        "offline": {"type": "boolean"}
+      },
+      "required": ["uuid", "name", "commit", "tree", "distribution", "policy", "source_ref", "offline"]
+    },
+    "plan": {
+      "type": "object",
+      "properties": {
+        "plan_id": {"type": "string", "format": "uuid"},
+        "action": {
+          "enum": [
+            "repositories.add",
+            "repositories.enable",
+            "repositories.disable",
+            "repositories.remove",
+            "repositories.rename",
+            "repositories.refresh",
+            "packages.pin",
+            "packages.unpin",
+            "packages.rollback",
+            "packages.uninstall",
+            "shims.expose",
+            "shims.unexpose",
+            "dev.install",
+            "system.gc",
+            "config.set",
+            "packages.update",
+            "packages.install",
+            "packages.track"
+          ]
+        },
+        "params": {
+          "$ref": "#/$defs/preview",
+          "description": "Action-specific frozen preview, with immutable targets and optional impact or preflight details."
+        },
+        "required_approvals": {"type": "array", "items": {"enum": ["trust", "allow_rewind", "allow_yanked", "confirm_purge"]}},
+        "expires": {"type": "integer"}
+      },
+      "required": ["plan_id", "action", "params", "required_approvals", "expires"]
+    },
+    "accepted": {
+      "type": "object",
+      "properties": {
+        "operation_id": {"type": "string", "format": "uuid"},
+        "status": {"const": "running"},
+        "phase": {"const": "queued"}
+      },
+      "required": ["operation_id", "status", "phase"]
+    },
+    "operation": {
+      "type": "object",
+      "properties": {
+        "operation_id": {"type": "string", "format": "uuid"},
+        "status": {"enum": ["running", "succeeded", "failed", "partial", "cancelled"]},
+        "phase": {"type": "string"},
+        "error": {"anyOf": [{"$ref": "#/$defs/operationError"}, {"type": "null"}]},
+        "result": {"anyOf": [{"$ref": "#/$defs/changeResult"}, {"type": "null"}]},
+        "started_at": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+        "completed_at": {"anyOf": [{"type": "integer"}, {"type": "null"}]}
+      },
+      "required": ["operation_id", "status", "phase", "error", "result"]
+    },
+    "system.version": {"type": "object", "properties": {"version": {"type": "string"}}, "required": ["version"]},
+    "system.health": {"type": "object", "properties": {"database": {"type": "string"}}, "required": ["database"]},
+    "system.capabilities": {
+      "type": "object",
+      "properties": {
+        "version": {"type": "string"},
+        "api": {"const": 1},
+        "schema": {"type": "integer"},
+        "runtime_api": {"type": "integer"},
+        "platform": {"type": "string"},
+        "features": {"type": "array", "items": {"type": "string"}},
+        "rpc_limits": {
+          "type": "object",
+          "properties": {
+            "frame_bytes": {"type": "integer"},
+            "batch": {"type": "integer"},
+            "pending_operations": {"type": "integer"},
+            "timeout_ms": {"type": "integer"}
+          },
+          "required": ["frame_bytes", "batch", "pending_operations", "timeout_ms"]
+        }
+      },
+      "required": ["version", "api", "schema", "runtime_api", "platform", "features", "rpc_limits"]
+    },
+    "config.get": {
+      "type": "object",
+      "properties": {
+        "paths": {
+          "type": "object",
+          "properties": {
+            "config": {"type": "string"},
+            "state": {"type": "string"},
+            "data": {"type": "string"},
+            "cache": {"type": "string"},
+            "bin": {"type": "string"}
+          },
+          "required": ["config", "state", "data", "cache", "bin"]
+        },
+        "settings": {"type": "object"}
+      },
+      "required": ["paths", "settings"]
+    },
+    "runtime.run": {
+      "type": "object",
+      "properties": {
+        "exit_code": {"type": "integer"},
+        "timed_out": {"type": "boolean"},
+        "stdout": {"type": "string"},
+        "stderr": {"type": "string"},
+        "stdout_encoding": {"enum": ["utf8", "base64"]},
+        "stderr_encoding": {"enum": ["utf8", "base64"]},
+        "stdout_truncated": {"type": "boolean"},
+        "stderr_truncated": {"type": "boolean"}
+      },
+      "required": [
+        "exit_code",
+        "timed_out",
+        "stdout",
+        "stderr",
+        "stdout_encoding",
+        "stderr_encoding",
+        "stdout_truncated",
+        "stderr_truncated"
+      ]
+    },
+    "preview": {
+      "type": "object",
+      "properties": {
+        "_target": {"$ref": "#/$defs/target"},
+        "_active": {"type": "string"},
+        "_generation": {"type": "integer"},
+        "_batch": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {"type": "string"},
+              "status": {"type": "string"},
+              "reason": {"type": "string"},
+              "error": {"type": "string"},
+              "plan": {"$ref": "#/$defs/preview"}
+            },
+            "required": ["id"]
+          }
+        },
+        "_rollback": {"type": "object"},
+        "_impact": {"type": "object"},
+        "warnings": {"type": "array", "items": {"type": "string"}},
+        "missing_dependencies": {"type": "array", "items": {"type": "string"}},
+        "dependency_check": {"enum": ["checked", "deferred"]},
+        "source_work": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "alias": {"type": "string"},
+              "mode": {"enum": ["cached", "fetched", "failed"]},
+              "catalog_ref": {"type": "string"},
+              "catalog_commit": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+              "error": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+            },
+            "required": ["alias", "mode"]
+          }
+        }
+      }
+    },
+    "changeResult": {
+      "anyOf": [
+        {"$ref": "#/$defs/installation"},
+        {"$ref": "#/$defs/repository"},
+        {
+          "type": "object",
+          "properties": {
+            "key": {"type": "string"},
+            "revision": {"type": "string"},
+            "policy": {
+              "type": "object",
+              "properties": {
+                "kind": {"type": "string"},
+                "selector": {"type": "string"},
+                "distribution": {"enum": ["local", "git", "artifact"]},
+                "prerelease": {"type": "boolean"}
+              },
+              "required": ["kind", "selector", "distribution", "prerelease"]
+            },
+            "pinned": {"type": "boolean"}
+          },
+          "required": ["key", "revision", "policy", "pinned"]
+        },
+        {
+          "type": "object",
+          "properties": {"id": {"type": "string"}, "pinned": {"type": "boolean"}},
+          "required": ["id", "pinned"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {"type": "string"},
+            "uninstalled": {"type": "boolean"},
+            "purged": {"type": "boolean"},
+            "preserved_modified_shims": {"type": "array", "items": {"type": "string"}}
+          },
+          "required": ["id", "uninstalled", "purged", "preserved_modified_shims"]
+        },
+        {
+          "type": "object",
+          "properties": {"id": {"type": "string"}, "status": {"type": "string"}, "revision": {"type": "string"}},
+          "required": ["id", "status", "revision"]
+        },
+        {
+          "type": "object",
+          "properties": {"name": {"type": "string"}, "path": {"type": "string"}},
+          "required": ["name", "path"]
+        },
+        {
+          "type": "object",
+          "properties": {"key": {"type": "string"}, "value": {"type": "integer"}},
+          "required": ["key", "value"]
+        },
+        {
+          "type": "object",
+          "properties": {"items": {"type": "array", "items": {"$ref": "#/$defs/outcome"}}, "partial_failure": {"type": "boolean"}},
+          "required": ["items", "partial_failure"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {"$ref": "#/$defs/repository"},
+                  {
+                    "type": "object",
+                    "properties": {"alias": {"type": "string"}, "error": {"$ref": "#/$defs/operationError"}},
+                    "required": ["alias", "error"]
+                  }
+                ]
+              }
+            },
+            "failed": {"type": "integer"},
+            "partial_failure": {"type": "boolean"}
+          },
+          "required": ["items", "failed", "partial_failure"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "items": {"type": "array", "items": {"type": "object"}},
+            "cache": {"type": "array", "items": {"type": "object"}},
+            "dry_run": {"type": "boolean"}
+          },
+          "required": ["items", "cache", "dry_run"]
+        }
+      ]
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "alias": {"type": "string"},
+        "catalog_ref": {"type": "string"},
+        "catalog_commit": {"type": "string"},
+        "last_refresh": {"type": "integer"},
+        "status": {"type": "string"},
+        "error": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+      },
+      "required": ["alias", "catalog_ref", "catalog_commit", "status"]
+    },
+    "observation": {
+      "type": "object",
+      "properties": {
+        "branch": {"type": "string"},
+        "commit": {"anyOf": [{"type": "string"}, {"type": "null"}]},
+        "status": {"type": "string"},
+        "checked_at": {"anyOf": [{"type": "integer"}, {"type": "null"}]}
+      },
+      "required": ["branch", "commit", "status", "checked_at"]
+    },
+    "repositories.list": {
+      "type": "object",
+      "properties": {
+        "items": {"type": "array", "items": {"$ref": "#/$defs/repository"}},
+        "next_cursor": {"anyOf": [{"type": "string", "pattern": "^[0-9]+$"}, {"type": "null"}]}
+      },
+      "required": ["items", "next_cursor"]
+    },
+    "packages.list": {
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {"anyOf": [{"$ref": "#/$defs/installation"}, {"$ref": "#/$defs/catalogPackage"}]}
+        },
+        "next_cursor": {"anyOf": [{"type": "string", "pattern": "^[0-9]+$"}, {"type": "null"}]}
+      },
+      "required": ["items", "next_cursor"]
+    },
+    "packages.search": {
+      "type": "object",
+      "properties": {
+        "items": {"type": "array", "items": {"$ref": "#/$defs/catalogPackage"}},
+        "next_cursor": {"anyOf": [{"type": "string", "pattern": "^[0-9]+$"}, {"type": "null"}]}
+      },
+      "required": ["items", "next_cursor"]
+    },
+    "updates.list": {
+      "type": "object",
+      "properties": {
+        "items": {"type": "array", "items": {"$ref": "#/$defs/update"}},
+        "next_cursor": {"anyOf": [{"type": "string", "pattern": "^[0-9]+$"}, {"type": "null"}]},
+        "cached": {"type": "boolean"}
+      },
+      "required": ["items", "next_cursor", "cached"]
+    },
+    "shims.list": {
+      "type": "object",
+      "properties": {
+        "items": {"type": "array", "items": {"$ref": "#/$defs/shim"}},
+        "next_cursor": {"anyOf": [{"type": "string", "pattern": "^[0-9]+$"}, {"type": "null"}]}
+      },
+      "required": ["items", "next_cursor"]
+    },
+    "packages.versions": {
+      "type": "object",
+      "properties": {
+        "items": {"type": "array", "items": {"$ref": "#/$defs/release"}},
+        "next_cursor": {"anyOf": [{"type": "string", "pattern": "^[0-9]+$"}, {"type": "null"}]},
+        "id": {"type": "string"},
+        "branches": {"type": "array", "items": {"type": "string"}}
+      },
+      "required": ["items", "next_cursor", "id", "branches"]
+    },
+    "packages.history": {
+      "type": "object",
+      "properties": {
+        "items": {"type": "array", "items": {"$ref": "#/$defs/revision"}},
+        "next_cursor": {"anyOf": [{"type": "string", "pattern": "^[0-9]+$"}, {"type": "null"}]},
+        "id": {"type": "string"}
+      },
+      "required": ["items", "next_cursor", "id"]
+    },
+    "operations.list": {
+      "type": "object",
+      "properties": {
+        "items": {"type": "array", "items": {"$ref": "#/$defs/operation"}},
+        "next_cursor": {"anyOf": [{"type": "string", "pattern": "^[0-9]+$"}, {"type": "null"}]}
+      },
+      "required": ["items", "next_cursor"]
+    },
+    "repositories.info": {"$ref": "#/$defs/repository"},
+    "repositories.doctor": {
+      "type": "object",
+      "properties": {
+        "repository": {"$ref": "#/$defs/repository"},
+        "access": {"type": "string"},
+        "offline": {"type": "boolean"},
+        "cache_available": {"type": "boolean"}
+      },
+      "required": ["repository"]
+    },
+    "packages.info": {"anyOf": [{"$ref": "#/$defs/installation"}, {"$ref": "#/$defs/catalogPackage"}]},
+    "transactions.plan": {"$ref": "#/$defs/plan"},
+    "transactions.apply": {"$ref": "#/$defs/accepted"},
+    "transactions.status": {"$ref": "#/$defs/operation"},
+    "transactions.cancel": {"$ref": "#/$defs/operation"},
+    "response": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {"const": "2.0"},
+            "id": {"type": ["number", "string", "null"]},
+            "result": {
+              "anyOf": [
+                {"$ref": "#/$defs/system.version"},
+                {"$ref": "#/$defs/system.capabilities"},
+                {"$ref": "#/$defs/system.health"},
+                {"$ref": "#/$defs/config.get"},
+                {"$ref": "#/$defs/repositories.list"},
+                {"$ref": "#/$defs/shims.list"},
+                {"$ref": "#/$defs/operations.list"},
+                {"$ref": "#/$defs/repositories.info"},
+                {"$ref": "#/$defs/repositories.doctor"},
+                {"$ref": "#/$defs/packages.list"},
+                {"$ref": "#/$defs/packages.search"},
+                {"$ref": "#/$defs/updates.list"},
+                {"$ref": "#/$defs/packages.info"},
+                {"$ref": "#/$defs/packages.versions"},
+                {"$ref": "#/$defs/packages.history"},
+                {"$ref": "#/$defs/transactions.status"},
+                {"$ref": "#/$defs/transactions.cancel"},
+                {"$ref": "#/$defs/transactions.apply"},
+                {"$ref": "#/$defs/runtime.run"},
+                {"$ref": "#/$defs/transactions.plan"}
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": ["jsonrpc", "id", "result"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "jsonrpc": {"const": "2.0"},
+            "id": {"type": ["number", "string", "null"]},
+            "error": {
+              "type": "object",
+              "properties": {
+                "code": {"enum": [-32700, -32600, -32601, -32602, -32603, -32020]},
+                "message": {"type": "string"},
+                "data": {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]}
+              },
+              "required": ["code", "message"]
+            }
+          },
+          "additionalProperties": false,
+          "required": ["jsonrpc", "id", "error"]
+        }
+      ]
+    }
+  },
+  "oneOf": [
+    {"$ref": "#/$defs/response"},
+    {"type": "array", "items": {"$ref": "#/$defs/response"}, "minItems": 1, "maxItems": 64}
+  ]
+}

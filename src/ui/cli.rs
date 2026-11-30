@@ -45,12 +45,15 @@ fn selector(c: Command) -> Command {
         .arg(flag("allow-rewind"))
         .arg(flag("offline"))
 }
+fn paging(c: Command) -> Command {
+    c.arg(opt("limit").value_parser(clap::value_parser!(u64).range(1..=1000)))
+        .arg(opt("cursor"))
+}
 fn filter(c: Command) -> Command {
-    c.arg(opt("repo"))
+    paging(c)
+        .arg(opt("repo"))
         .arg(opt("category"))
         .arg(opt("tag"))
-        .arg(opt("limit").value_parser(clap::value_parser!(u64)))
-        .arg(opt("cursor"))
 }
 fn child_args() -> Arg {
     Arg::new("args")
@@ -74,7 +77,7 @@ fn repo_cmd() -> Command {
             .arg(opt("asset-auth").value_parser(["gh"]))
             .arg(flag("trust")),
         ))
-        .subcommand(cmd("list", "Show configured repositories"))
+        .subcommand(paging(cmd("list", "Show configured repositories")))
         .subcommand(modifying(
             cmd("refresh", "Refresh one or all cached catalogs")
                 .arg(Arg::new("alias").required_unless_present("all"))
@@ -184,7 +187,10 @@ pub(super) fn command() -> Command {
             "info",
             "Inspect package, provenance and active tracking",
         ))
-        .subcommand(target("versions", "List published releases and branches"))
+        .subcommand(paging(target(
+            "versions",
+            "List published releases and branches",
+        )))
         .subcommand(modifying(selector(target(
             "install",
             "Install a package using its default or an explicit selector",
@@ -199,7 +205,7 @@ pub(super) fn command() -> Command {
                 .arg(flag("confirm-purge").requires("purge")),
         ))
         .subcommand(
-            cmd("updates", "List available updates")
+            paging(cmd("updates", "List available updates"))
                 .arg(flag("refresh"))
                 .arg(flag("yes"))
                 .arg(flag("offline").conflicts_with("refresh")),
@@ -209,6 +215,7 @@ pub(super) fn command() -> Command {
                 .arg(Arg::new("id").required_unless_present("all"))
                 .arg(flag("all").conflicts_with("id"))
                 .arg(flag("allow-rewind"))
+                .arg(flag("allow-yanked"))
                 .arg(flag("offline")),
         ))
         .subcommand(
@@ -232,7 +239,7 @@ pub(super) fn command() -> Command {
         ))
         .subcommand(
             group("shims", "Manage exported commands")
-                .subcommand(cmd("list", "List exported commands")),
+                .subcommand(paging(cmd("list", "List exported commands"))),
         )
         .subcommand(repo_cmd())
         .subcommand(cmd("doctor", "Diagnose core or package state").arg(Arg::new("id")))
@@ -332,13 +339,7 @@ fn change(ctx: &Context, method: &str, p: &Value, m: &ArgMatches) -> Result<Valu
         {
             approvals.push(required.to_owned());
         } else {
-            let code = match required {
-                "trust" => "TRUST_REQUIRED",
-                "allow_rewind" => "BRANCH_REWIND",
-                "allow_yanked" => "YANKED",
-                "confirm_purge" => "PURGE_CONFIRMATION_REQUIRED",
-                _ => "CONFIRMATION_REQUIRED",
-            };
+            let code = kern_core::approval_error(required);
             bail!(
                 "{code}: pass --{} to approve this change",
                 required.replace('_', "-")
@@ -379,10 +380,14 @@ fn show(method: &str, v: &Value, machine: bool, quiet: bool) {
                 for it in items {
                     let keys: &[&str] = match method {
                         "packages.search" => &["id", "description", "status"],
-                        "packages.list" => &["id", "version", "source_ref", "description"],
+                        "packages.list" => {
+                            &["id", "version", "source_ref", "publication", "description"]
+                        }
                         "repositories.list" => &["alias", "status", "auth", "url"],
                         "shims.list" => &["name", "command", "path"],
-                        "updates.list" | "packages.update" => &["id", "status", "version", "error"],
+                        "updates.list" | "packages.update" => {
+                            &["id", "status", "publication", "version", "reason", "error"]
+                        }
                         _ => &[],
                     };
                     if keys.is_empty() {
@@ -420,19 +425,6 @@ fn show(method: &str, v: &Value, machine: bool, quiet: bool) {
     }
 }
 pub(super) fn domain_code(e: &anyhow::Error) -> &str {
-    let s = e.to_string();
-    for code in [
-        "INVALID_PARAMS",
-        "CONFIRMATION_REQUIRED",
-        "PURGE_CONFIRMATION_REQUIRED",
-        "TRUST_REQUIRED",
-        "BRANCH_REWIND",
-        "YANKED",
-    ] {
-        if s.starts_with(code) {
-            return code;
-        }
-    }
     kern_core::error_code(e)
 }
 fn exit_for(code: &str) -> i32 {

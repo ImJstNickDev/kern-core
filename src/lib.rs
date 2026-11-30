@@ -26,6 +26,17 @@ use std::{
     time::Duration,
 };
 
+/// Domain code returned by every adapter when a reviewed approval is missing.
+pub fn approval_error(approval: &str) -> &'static str {
+    match approval {
+        "trust" => "TRUST_REQUIRED",
+        "allow_rewind" => "BRANCH_REWIND",
+        "allow_yanked" => "YANKED",
+        "confirm_purge" => "PURGE_CONFIRMATION_REQUIRED",
+        _ => "CONFIRMATION_REQUIRED",
+    }
+}
+
 pub fn error_code(err: &anyhow::Error) -> &str {
     err.chain()
         .find_map(|e| {
@@ -47,6 +58,7 @@ pub fn error_code(err: &anyhow::Error) -> &str {
                 "INTEGRITY_ERROR",
                 "IMMUTABLE_RELEASE_CHANGED",
                 "BRANCH_REWIND",
+                "YANKED",
                 "PINNED",
                 "PATH_MIGRATION_REQUIRED",
                 "PLAN_STALE",

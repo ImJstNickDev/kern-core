@@ -1,0 +1,620 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Kern stdio API v1 request",
+  "$defs": {
+    "request": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {"const": "2.0"},
+        "id": {"type": ["number", "string", "null"]},
+        "method": {
+          "enum": [
+            "system.version",
+            "system.capabilities",
+            "system.health",
+            "config.get",
+            "repositories.list",
+            "shims.list",
+            "operations.list",
+            "repositories.info",
+            "repositories.doctor",
+            "packages.list",
+            "packages.search",
+            "updates.list",
+            "packages.info",
+            "packages.versions",
+            "packages.history",
+            "transactions.status",
+            "transactions.cancel",
+            "transactions.apply",
+            "runtime.run",
+            "transactions.plan"
+          ]
+        },
+        "params": {"type": "object"}
+      },
+      "required": ["jsonrpc", "method"],
+      "oneOf": [
+        {
+          "properties": {
+            "method": {"const": "system.version"},
+            "params": {"type": "object", "properties": {}, "additionalProperties": false}
+          }
+        },
+        {
+          "properties": {
+            "method": {"const": "system.capabilities"},
+            "params": {"type": "object", "properties": {}, "additionalProperties": false}
+          }
+        },
+        {
+          "properties": {
+            "method": {"const": "system.health"},
+            "params": {"type": "object", "properties": {}, "additionalProperties": false}
+          }
+        },
+        {
+          "properties": {
+            "method": {"const": "config.get"},
+            "params": {"type": "object", "properties": {}, "additionalProperties": false}
+          }
+        },
+        {
+          "properties": {
+            "method": {"const": "repositories.list"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 1000},
+                "cursor": {"type": "string", "pattern": "^[0-9]+$"}
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        {
+          "properties": {
+            "method": {"const": "shims.list"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 1000},
+                "cursor": {"type": "string", "pattern": "^[0-9]+$"}
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        {
+          "properties": {
+            "method": {"const": "operations.list"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 1000},
+                "cursor": {"type": "string", "pattern": "^[0-9]+$"}
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        {
+          "properties": {
+            "method": {"const": "repositories.info"},
+            "params": {
+              "type": "object",
+              "properties": {"alias": {"type": "string", "minLength": 1}},
+              "additionalProperties": false,
+              "required": ["alias"]
+            }
+          },
+          "required": ["params"]
+        },
+        {
+          "properties": {
+            "method": {"const": "repositories.doctor"},
+            "params": {
+              "type": "object",
+              "properties": {"alias": {"type": "string", "minLength": 1}, "offline": {"type": "boolean"}},
+              "additionalProperties": false,
+              "required": ["alias"]
+            }
+          },
+          "required": ["params"]
+        },
+        {
+          "properties": {
+            "method": {"const": "packages.list"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 1000},
+                "cursor": {"type": "string", "pattern": "^[0-9]+$"},
+                "repo": {"type": "string"},
+                "tag": {"type": "string"},
+                "category": {"type": "string"},
+                "available": {"type": "boolean"}
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        {
+          "properties": {
+            "method": {"const": "packages.search"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 1000},
+                "cursor": {"type": "string", "pattern": "^[0-9]+$"},
+                "repo": {"type": "string"},
+                "tag": {"type": "string"},
+                "category": {"type": "string"},
+                "query": {"type": "string"}
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        {
+          "properties": {
+            "method": {"const": "updates.list"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "limit": {"type": "integer", "minimum": 1, "maximum": 1000},
+                "cursor": {"type": "string", "pattern": "^[0-9]+$"},
+                "id": {"type": "string", "minLength": 1},
+                "offline": {"type": "boolean"}
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        {
+          "properties": {
+            "method": {"const": "packages.info"},
+            "params": {
+              "type": "object",
+              "properties": {"id": {"type": "string", "minLength": 1}},
+              "additionalProperties": false,
+              "required": ["id"]
+            }
+          },
+          "required": ["params"]
+        },
+        {
+          "properties": {
+            "method": {"const": "packages.versions"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "id": {"type": "string", "minLength": 1},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 1000},
+                "cursor": {"type": "string", "pattern": "^[0-9]+$"}
+              },
+              "additionalProperties": false,
+              "required": ["id"]
+            }
+          },
+          "required": ["params"]
+        },
+        {
+          "properties": {
+            "method": {"const": "packages.history"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "id": {"type": "string", "minLength": 1},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 1000},
+                "cursor": {"type": "string", "pattern": "^[0-9]+$"}
+              },
+              "additionalProperties": false,
+              "required": ["id"]
+            }
+          },
+          "required": ["params"]
+        },
+        {
+          "properties": {
+            "method": {"const": "transactions.status"},
+            "params": {
+              "type": "object",
+              "properties": {"operation_id": {"type": "string", "minLength": 1}},
+              "additionalProperties": false,
+              "required": ["operation_id"]
+            }
+          },
+          "required": ["params"]
+        },
+        {
+          "properties": {
+            "method": {"const": "transactions.cancel"},
+            "params": {
+              "type": "object",
+              "properties": {"operation_id": {"type": "string", "minLength": 1}},
+              "additionalProperties": false,
+              "required": ["operation_id"]
+            }
+          },
+          "required": ["params"]
+        },
+        {
+          "properties": {
+            "method": {"const": "transactions.apply"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "plan_id": {"type": "string", "minLength": 1},
+                "approvals": {"type": "array", "items": {"enum": ["trust", "allow_rewind", "allow_yanked", "confirm_purge"]}}
+              },
+              "additionalProperties": false,
+              "required": ["plan_id"]
+            }
+          },
+          "required": ["params"]
+        },
+        {
+          "properties": {
+            "method": {"const": "runtime.run"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "id": {"type": "string", "minLength": 1},
+                "command": {"type": "string"},
+                "args": {"type": "array", "items": {"type": "string"}},
+                "input": {"type": "string"},
+                "input_base64": {"type": "string"},
+                "timeout_ms": {"type": "integer", "minimum": 1, "maximum": 60000}
+              },
+              "additionalProperties": false,
+              "required": ["id"],
+              "not": {"required": ["input", "input_base64"]}
+            }
+          },
+          "required": ["params"]
+        },
+        {
+          "properties": {
+            "method": {"const": "transactions.plan"},
+            "params": {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "enum": [
+                    "repositories.add",
+                    "repositories.enable",
+                    "repositories.disable",
+                    "repositories.remove",
+                    "repositories.rename",
+                    "repositories.refresh",
+                    "packages.pin",
+                    "packages.unpin",
+                    "packages.rollback",
+                    "packages.uninstall",
+                    "shims.expose",
+                    "shims.unexpose",
+                    "dev.install",
+                    "system.gc",
+                    "config.set",
+                    "packages.update",
+                    "packages.install",
+                    "packages.track"
+                  ]
+                },
+                "params": {"type": "object"}
+              },
+              "additionalProperties": false,
+              "required": ["action"],
+              "oneOf": [
+                {
+                  "properties": {
+                    "action": {"const": "repositories.add"},
+                    "params": {
+                      "type": "object",
+                      "properties": {
+                        "alias": {"type": "string", "minLength": 1},
+                        "url": {"type": "string", "minLength": 1},
+                        "auth": {"enum": ["public", "local", "ssh", "gh"]},
+                        "asset_auth": {"const": "gh"},
+                        "expected_account": {"type": "string"},
+                        "catalog_branch": {"type": "string"},
+                        "offline": {"type": "boolean"}
+                      },
+                      "additionalProperties": false,
+                      "required": ["alias", "url"]
+                    }
+                  },
+                  "required": ["params"]
+                },
+                {
+                  "properties": {
+                    "action": {"const": "repositories.enable"},
+                    "params": {
+                      "type": "object",
+                      "properties": {"alias": {"type": "string", "minLength": 1}},
+                      "additionalProperties": false,
+                      "required": ["alias"]
+                    }
+                  },
+                  "required": ["params"]
+                },
+                {
+                  "properties": {
+                    "action": {"const": "repositories.disable"},
+                    "params": {
+                      "type": "object",
+                      "properties": {"alias": {"type": "string", "minLength": 1}},
+                      "additionalProperties": false,
+                      "required": ["alias"]
+                    }
+                  },
+                  "required": ["params"]
+                },
+                {
+                  "properties": {
+                    "action": {"const": "repositories.remove"},
+                    "params": {
+                      "type": "object",
+                      "properties": {"alias": {"type": "string", "minLength": 1}},
+                      "additionalProperties": false,
+                      "required": ["alias"]
+                    }
+                  },
+                  "required": ["params"]
+                },
+                {
+                  "properties": {
+                    "action": {"const": "repositories.rename"},
+                    "params": {
+                      "type": "object",
+                      "properties": {"alias": {"type": "string", "minLength": 1}, "new_alias": {"type": "string", "minLength": 1}},
+                      "additionalProperties": false,
+                      "required": ["alias", "new_alias"]
+                    }
+                  },
+                  "required": ["params"]
+                },
+                {
+                  "properties": {
+                    "action": {"const": "repositories.refresh"},
+                    "params": {
+                      "type": "object",
+                      "properties": {"alias": {"type": "string", "minLength": 1}, "all": {"type": "boolean"}},
+                      "additionalProperties": false,
+                      "oneOf": [
+                        {
+                          "required": ["alias"],
+                          "not": {"properties": {"all": {"const": true}}, "required": ["all"]}
+                        },
+                        {
+                          "required": ["all"],
+                          "properties": {"all": {"const": true}},
+                          "not": {"required": ["alias"]}
+                        }
+                      ]
+                    }
+                  },
+                  "required": ["params"]
+                },
+                {
+                  "properties": {
+                    "action": {"const": "packages.pin"},
+                    "params": {
+                      "type": "object",
+                      "properties": {"id": {"type": "string", "minLength": 1}},
+                      "additionalProperties": false,
+                      "required": ["id"]
+                    }
+                  },
+                  "required": ["params"]
+                },
+                {
+                  "properties": {
+                    "action": {"const": "packages.unpin"},
+                    "params": {
+                      "type": "object",
+                      "properties": {"id": {"type": "string", "minLength": 1}},
+                      "additionalProperties": false,
+                      "required": ["id"]
+                    }
+                  },
+                  "required": ["params"]
+                },
+                {
+                  "properties": {
+                    "action": {"const": "packages.rollback"},
+                    "params": {
+                      "type": "object",
+                      "properties": {"id": {"type": "string", "minLength": 1}},
+                      "additionalProperties": false,
+                      "required": ["id"]
+                    }
+                  },
+                  "required": ["params"]
+                },
+                {
+                  "properties": {
+                    "action": {"const": "packages.uninstall"},
+                    "params": {
+                      "type": "object",
+                      "properties": {"id": {"type": "string", "minLength": 1}, "purge": {"type": "boolean"}},
+                      "additionalProperties": false,
+                      "required": ["id"]
+                    }
+                  },
+                  "required": ["params"]
+                },
+                {
+                  "properties": {
+                    "action": {"const": "shims.expose"},
+                    "params": {
+                      "type": "object",
+                      "properties": {
+                        "id": {"type": "string", "minLength": 1},
+                        "command": {"type": "string"},
+                        "as": {"type": "string"}
+                      },
+                      "additionalProperties": false,
+                      "required": ["id"]
+                    }
+                  },
+                  "required": ["params"]
+                },
+                {
+                  "properties": {
+                    "action": {"const": "shims.unexpose"},
+                    "params": {
+                      "type": "object",
+                      "properties": {"name": {"type": "string", "minLength": 1}},
+                      "additionalProperties": false,
+                      "required": ["name"]
+                    }
+                  },
+                  "required": ["params"]
+                },
+                {
+                  "properties": {
+                    "action": {"const": "dev.install"},
+                    "params": {
+                      "type": "object",
+                      "properties": {"path": {"type": "string", "minLength": 1}},
+                      "additionalProperties": false,
+                      "required": ["path"]
+                    }
+                  },
+                  "required": ["params"]
+                },
+                {
+                  "properties": {
+                    "action": {"const": "system.gc"},
+                    "params": {"type": "object", "properties": {}, "additionalProperties": false}
+                  }
+                },
+                {
+                  "properties": {
+                    "action": {"const": "config.set"},
+                    "params": {
+                      "type": "object",
+                      "properties": {
+                        "key": {"type": "string", "minLength": 1},
+                        "value": {"oneOf": [{"type": "integer"}, {"type": "string"}]}
+                      },
+                      "additionalProperties": false,
+                      "required": ["key", "value"]
+                    }
+                  },
+                  "required": ["params"]
+                },
+                {
+                  "properties": {
+                    "action": {"const": "packages.update"},
+                    "params": {
+                      "type": "object",
+                      "properties": {
+                        "id": {"type": "string", "minLength": 1},
+                        "all": {"type": "boolean"},
+                        "allow_yanked": {"type": "boolean"},
+                        "allow_rewind": {"type": "boolean"},
+                        "offline": {"type": "boolean"}
+                      },
+                      "additionalProperties": false,
+                      "oneOf": [
+                        {"required": ["id"], "not": {"properties": {"all": {"const": true}}, "required": ["all"]}},
+                        {"required": ["all"], "properties": {"all": {"const": true}}, "not": {"required": ["id"]}}
+                      ]
+                    }
+                  },
+                  "required": ["params"]
+                },
+                {
+                  "properties": {
+                    "action": {"const": "packages.install"},
+                    "params": {
+                      "type": "object",
+                      "properties": {
+                        "id": {"type": "string", "minLength": 1},
+                        "release": {"type": "boolean"},
+                        "branch": {"type": "string", "minLength": 1},
+                        "version": {"type": "string", "minLength": 1},
+                        "distribution": {"enum": ["git", "artifact"]},
+                        "allow_rewind": {"type": "boolean"},
+                        "allow_yanked": {"type": "boolean"},
+                        "prerelease": {"type": "boolean"},
+                        "offline": {"type": "boolean"}
+                      },
+                      "additionalProperties": false,
+                      "required": ["id"],
+                      "allOf": [
+                        {
+                          "if": {"required": ["branch"]},
+                          "then": {"properties": {"prerelease": {"const": false}, "release": {"const": false}}}
+                        },
+                        {
+                          "if": {"required": ["version"]},
+                          "then": {"properties": {"prerelease": {"const": false}, "release": {"const": false}}}
+                        },
+                        {
+                          "if": {"required": ["branch"]},
+                          "then": {"not": {"anyOf": [{"required": ["version"]}, {"required": ["distribution"]}]}}
+                        }
+                      ]
+                    }
+                  },
+                  "required": ["params"]
+                },
+                {
+                  "properties": {
+                    "action": {"const": "packages.track"},
+                    "params": {
+                      "type": "object",
+                      "properties": {
+                        "id": {"type": "string", "minLength": 1},
+                        "release": {"type": "boolean"},
+                        "branch": {"type": "string", "minLength": 1},
+                        "version": {"type": "string", "minLength": 1},
+                        "distribution": {"enum": ["git", "artifact"]},
+                        "allow_rewind": {"type": "boolean"},
+                        "allow_yanked": {"type": "boolean"},
+                        "prerelease": {"type": "boolean"},
+                        "offline": {"type": "boolean"}
+                      },
+                      "additionalProperties": false,
+                      "required": ["id"],
+                      "allOf": [
+                        {
+                          "if": {"required": ["branch"]},
+                          "then": {"properties": {"prerelease": {"const": false}, "release": {"const": false}}}
+                        },
+                        {
+                          "if": {"required": ["version"]},
+                          "then": {"properties": {"prerelease": {"const": false}, "release": {"const": false}}}
+                        },
+                        {
+                          "if": {"required": ["branch"]},
+                          "then": {"not": {"anyOf": [{"required": ["version"]}, {"required": ["distribution"]}]}}
+                        }
+                      ],
+                      "anyOf": [
+                        {"required": ["branch"]},
+                        {"required": ["version"]},
+                        {"required": ["distribution"]},
+                        {"required": ["release"], "properties": {"release": {"const": true}}}
+                      ]
+                    }
+                  },
+                  "required": ["params"]
+                }
+              ]
+            }
+          },
+          "required": ["params"]
+        }
+      ]
+    }
+  },
+  "oneOf": [
+    {"$ref": "#/$defs/request"},
+    {"type": "array", "items": {"$ref": "#/$defs/request"}, "minItems": 1, "maxItems": 64}
+  ]
+}

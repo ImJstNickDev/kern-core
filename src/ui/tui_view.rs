@@ -61,6 +61,7 @@ fn preview(page: usize, row: &serde_json::Value) -> String {
     if page == 0 {
         let label = inline(&row["label"]);
         let fields: &[&str] = match label.as_str() {
+            "Warnings" => &["message"],
             "Installed" => &["id", "version", "source_ref"],
             "Updates" => &["id", "status"],
             "Repositories" => &["alias", "auth", "status"],
@@ -85,6 +86,38 @@ fn preview(page: usize, row: &serde_json::Value) -> String {
         }
         return lines.join("\n");
     }
+    if page == 5 {
+        let mut lines = vec![
+            columns(row, &["action", "status"]),
+            inline(&row["operation_id"]),
+        ];
+        for (key, label) in [("started_at", "Started"), ("completed_at", "Completed")] {
+            if let Some(at) = row[key].as_i64() {
+                lines.push(format!("{label}  {at} (Unix time)"));
+            }
+        }
+        if let (Some(start), Some(end)) = (row["started_at"].as_i64(), row["completed_at"].as_i64())
+        {
+            lines.push(format!("Duration  {}s", end.saturating_sub(start)));
+        }
+        if !row["error"].is_null() {
+            lines.push(info(&row["error"]));
+        }
+        for item in row["result"]["items"].as_array().into_iter().flatten() {
+            let mut outcome = columns(item, &["id", "alias", "status", "reason"]);
+            if item["status"].is_null() && !item["error"].is_null() {
+                outcome.push_str("  ·  failed");
+            }
+            lines.push(outcome);
+            if !item["error"].is_null() {
+                lines.push(info(&item["error"]));
+            }
+        }
+        if row["result"]["items"].is_null() && !row["result"].is_null() {
+            lines.push(info(&row["result"]));
+        }
+        return lines.join("\n");
+    }
     if page == 1 || page == 2 {
         let mut lines = vec![name(row)];
         let desc = row["description"]
@@ -101,10 +134,22 @@ fn preview(page: usize, row: &serde_json::Value) -> String {
             ("publisher", "Publisher"),
             ("category", "Category"),
             ("status", "Status"),
+            ("publication", "Publication"),
         ] {
             if let Some(value) = row[key].as_str().filter(|s| !s.is_empty()) {
                 lines.push(format!("{label}  {}", super::super::safe(value)));
             }
+        }
+        if let Some(releases) = row["known_releases"].as_array().filter(|v| !v.is_empty()) {
+            let versions = releases
+                .iter()
+                .map(|r| inline(&r["version"]))
+                .collect::<Vec<_>>()
+                .join(", ");
+            lines.push(format!("Known releases  {versions}"));
+        }
+        if !row["source"]["error"].is_null() {
+            lines.push(info(&row["source"]["error"]));
         }
         if row["pinned"] == true {
             lines.push("Updates on hold".into());
@@ -197,11 +242,17 @@ pub(super) fn draw(f: &mut Frame, a: &App) {
         vec![content, content]
     };
     if !a.focus || split {
-        let page_title = if a.page == 1 && !a.search.is_empty() {
+        let mut page_title = if a.page == 1 && !a.search.is_empty() {
             format!("Store · {}", a.search)
         } else {
             PAGES[a.page].to_owned()
         };
+        if !a.cursors.is_empty() {
+            page_title.push_str(" · [ Previous");
+        }
+        if a.next_cursor.is_some() {
+            page_title.push_str(" · ] Next");
+        }
         if a.rows.is_empty() {
             let empty = if a.read_state == super::ReadState::Initial {
                 "Reading local state…"
@@ -297,14 +348,48 @@ pub(super) fn draw(f: &mut Frame, a: &App) {
             modal,
         ),
         Dialog::Choose {
-            title, choices, at, ..
-        } => chosen(
-            choices.iter().map(|(s, _)| ListItem::new(s.as_str())),
-            *at,
             title,
-            f,
-            modal,
-        ),
+            choices,
+            at,
+            method,
+            options,
+        } => {
+            let frame = frame_box(title, true);
+            let area = frame.inner(modal);
+            f.render_widget(frame, modal);
+            let rows = Layout::vertical([
+                Constraint::Min(1),
+                Constraint::Length(if method == "packages.update" { 4 } else { 3 }),
+            ])
+            .split(area);
+            let list = List::new(choices.iter().map(|(s, _)| ListItem::new(s.as_str())))
+                .highlight_style(strong().add_modifier(Modifier::REVERSED))
+                .highlight_symbol("› ");
+            f.render_stateful_widget(
+                list,
+                rows[0],
+                &mut ListState::default().with_selected(Some(*at)),
+            );
+            let check = |on| if on { "[x]" } else { "[ ]" };
+            let mut keys = vec![format!(
+                "o   {} Use cached data (offline)",
+                check(options.offline)
+            )];
+            if super::PlanOptions::supports_rewind(method, &choices[*at].1) {
+                keys.push(format!(
+                    "w   {} Request branch rewind approval",
+                    check(options.rewind)
+                ));
+            }
+            if method == "packages.update" {
+                keys.push(format!(
+                    "y   {} Request approval for fixed yanked releases",
+                    check(options.yanked)
+                ));
+            }
+            keys.push("Enter Review plan · Esc Cancel".into());
+            f.render_widget(Paragraph::new(keys.join("\n")), rows[1]);
+        }
         Dialog::Form { action, fields, at } => {
             let block = frame_box(action.label(), true);
             let body = block.inner(modal);
@@ -385,5 +470,46 @@ pub(super) fn draw(f: &mut Frame, a: &App) {
             );
         }
         Dialog::None => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn refresh_activity_identifies_each_source_and_the_failure() {
+        let row = json!({"action":"repositories.refresh","status":"partial","result":{"items":[
+            {"alias":"available-source","status":"ready"},
+            {"alias":"missing-source","error":{"code":"NETWORK_ERROR","message":"Refresh failed"}}
+        ]}});
+        let text = preview(5, &row);
+        assert!(
+            text.contains("available-source  ·  ready")
+                && text.contains("missing-source  ·  failed"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn dashboard_and_activity_explain_who_failed_and_when() {
+        let dashboard = preview(
+            0,
+            &json!({"label":"Warnings","items":[{"message":"source team: NETWORK_ERROR; refresh team"},{"message":"team/example requires jq"}]}),
+        );
+        assert!(
+            dashboard.contains("refresh team") && dashboard.contains("requires jq"),
+            "{dashboard}"
+        );
+        let activity = preview(
+            5,
+            &json!({"action":"packages.update","status":"partial","started_at":100,"completed_at":105,"result":{"items":[{"id":"team/one","status":"succeeded"},{"id":"team/two","status":"failed","error":"DEPENDENCY_MISSING: jq"}]}}),
+        );
+        assert!(
+            activity.contains("5s")
+                && activity.contains("team/two")
+                && activity.contains("DEPENDENCY_MISSING: jq"),
+            "{activity}"
+        );
     }
 }

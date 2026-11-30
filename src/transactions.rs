@@ -249,11 +249,7 @@ impl Context {
             ensure!(
                 approvals.contains(&a),
                 "{}: explicit {a} approval required",
-                if a == "trust" {
-                    "TRUST_REQUIRED"
-                } else {
-                    "CONFIRMATION_REQUIRED"
-                }
+                crate::approval_error(&a)
             );
         }
         let op = Uuid::new_v4().to_string();

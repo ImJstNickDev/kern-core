@@ -277,7 +277,9 @@ pub(super) fn history(ctx: &Context, method: &str, p: &Value) -> Result<Value> {
     if matches!(method, "packages.rollback" | "plan.rollback") {
         bail!("REVISION_NOT_FOUND: no retained previous revision")
     }
-    Ok(json!({"id":a.id(ctx)?,"items":items}))
+    let mut out = registry::page(items, p)?;
+    out["id"] = json!(a.id(ctx)?);
+    Ok(out)
 }
 
 struct Shim {
@@ -469,10 +471,15 @@ const RESERVED: &[&str] = &[
     "help",
     "history",
 ];
+fn shim_info(ctx: &Context) -> Result<Vec<Value>> {
+    entries(ctx)?.into_iter().map(|shim| {
+        let path = shim.dir.join(&shim.name);
+        Ok(json!({"name":shim.name,"key":shim.key,"command":shim.command,"intact":matches_shim(&shim,&path)?,"path":path}))
+    }).collect()
+}
 pub(super) fn shims(ctx: &Context, method: &str, p: &Value) -> Result<Value> {
     if method == "shims.list" {
-        let items=entries(ctx)?.iter().map(|s|Ok(json!({"name":s.name,"key":s.key,"command":s.command,"path":s.dir.join(&s.name),"intact":matches_shim(s,&s.dir.join(&s.name))?}))).collect::<Result<Vec<_>>>()?;
-        return Ok(json!({"items":items}));
+        return registry::page(shim_info(ctx)?, p);
     }
     if matches!(method, "shims.unexpose" | "plan.unexpose") {
         let name = field(p, "name")?;

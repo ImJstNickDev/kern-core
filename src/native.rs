@@ -384,7 +384,7 @@ pub struct Page<T> {
     pub items: Vec<T>,
     pub next_cursor: Option<String>,
 }
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum TrackingKind {
     Release,
@@ -392,8 +392,19 @@ pub enum TrackingKind {
     Branch,
     Dev,
 }
-#[derive(Clone, Debug, Deserialize)]
+/// Distribution of the active payload. Development snapshots originate locally.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum ActiveDistribution {
+    Git,
+    Artifact,
+    Local,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ActiveTracking {
+    #[serde(default)]
+    pub prerelease: bool,
+    pub distribution: ActiveDistribution,
     pub kind: TrackingKind,
     #[serde(rename = "ref")]
     pub source_ref: String,
@@ -572,12 +583,17 @@ impl Context {
         )?)
     }
     pub fn available_updates(&self) -> Result<Vec<Update>> {
-        #[derive(Deserialize)]
-        struct Updates {
-            items: Vec<Update>,
+        let mut updates = Vec::new();
+        let mut request = PageRequest::default();
+        loop {
+            let result: Page<Update> =
+                serde_json::from_value(self.query("updates.list", &json!(request))?)?;
+            updates.extend(result.items);
+            request.cursor = result.next_cursor;
+            if request.cursor.is_none() {
+                return Ok(updates);
+            }
         }
-        let result: Updates = serde_json::from_value(self.query("updates.list", &json!({}))?)?;
-        Ok(result.items)
     }
 }
 
@@ -710,5 +726,18 @@ branches=["main"]
         );
         assert_eq!(k.apply_plan(&pin, &[])?.result.unwrap().pinned, Some(true));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tracking_dto_tests {
+    use super::*;
+    #[test]
+    fn tracking_preserves_the_distribution_including_local_development() {
+        for (kind, dist) in [("release", "artifact"), ("branch", "git"), ("dev", "local")] {
+            let input = json!({"kind":kind,"ref":"main","selector":"main","distribution":dist,"prerelease":false});
+            let decoded: ActiveTracking = serde_json::from_value(input.clone()).unwrap();
+            assert_eq!(json!(decoded), input);
+        }
     }
 }
