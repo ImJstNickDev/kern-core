@@ -36,10 +36,14 @@ fn pick_artifact(release: &Release) -> Option<&Artifact> {
 }
 pub fn resolve(ctx: &Context, id: &str, p: &Value) -> Result<Candidate> {
     let (r, i) = package(ctx, id)?;
-    ensure!(
-        !r.stale || p["offline"] == true || p["cached"] == true,
-        "NETWORK_ERROR: cached catalog is stale; refresh or explicitly use offline mode"
-    );
+    if r.stale && p["offline"] != true && p["cached"] != true {
+        bail!(
+            "{}",
+            r.error.as_deref().unwrap_or(
+                "NETWORK_ERROR: cached catalog is stale; refresh or explicitly use offline mode"
+            )
+        );
+    }
     let branch = p["branch"].as_str();
     let fixed = p["version"].as_str();
     let rolling = p["release"].as_bool().unwrap_or(false);
@@ -137,6 +141,13 @@ pub fn resolve(ctx: &Context, id: &str, p: &Value) -> Result<Candidate> {
             c.artifact = pick_artifact(release).cloned();
         }
     }
+    let limits = limits(ctx)?;
+    if let Some(asset) = &c.artifact {
+        ensure!(
+            asset.size <= limits.artifact_bytes,
+            "INTEGRITY_ERROR: artifact exceeds configured limit"
+        );
+    }
     if c.distribution == "git" {
         c.tree = transport::resolve_obj(&cache, &format!("{}:{}", c.commit, c.path), "tree")?;
         let m = parse_manifest(&transport::blob(
@@ -149,6 +160,16 @@ pub fn resolve(ctx: &Context, id: &str, p: &Value) -> Result<Candidate> {
             m.package.name == c.name,
             "INTEGRITY_ERROR: index and manifest names differ"
         );
+        let files = transport::payload_entries(&cache, &c.tree, limits)?;
+        for command in &m.commands {
+            ensure!(
+                files
+                    .iter()
+                    .any(|e| e.name == command.entrypoint && e.mode == "100755"),
+                "INTEGRITY_ERROR: command entrypoint {} missing or not executable",
+                command.entrypoint
+            );
+        }
         host_compatible(&m)?;
         if c.policy != "branch" {
             let release = i

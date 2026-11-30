@@ -9,29 +9,125 @@ pub fn init(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE IF NOT EXISTS clock(id INTEGER PRIMARY KEY CHECK(id=1),generation INTEGER NOT NULL);
     INSERT OR IGNORE INTO clock VALUES (1,0);
     CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY, action TEXT NOT NULL, params TEXT NOT NULL, approvals TEXT NOT NULL, generation INTEGER NOT NULL, expires INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, plan TEXT NOT NULL UNIQUE REFERENCES plans(id),status TEXT NOT NULL,result TEXT,error TEXT,owner TEXT);")?;
+    CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, plan TEXT NOT NULL UNIQUE REFERENCES plans(id),status TEXT NOT NULL,result TEXT,error TEXT,owner TEXT,started_at INTEGER,completed_at INTEGER);
+    CREATE TABLE IF NOT EXISTS operation_items(op TEXT NOT NULL REFERENCES operations(id),
+        ordinal INTEGER NOT NULL, package TEXT NOT NULL, outcome TEXT NOT NULL,
+        PRIMARY KEY(op,package), UNIQUE(op,ordinal));")?;
     Ok(())
+}
+pub(crate) fn migrate_v1(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "ALTER TABLE operations ADD COLUMN started_at INTEGER;
+         ALTER TABLE operations ADD COLUMN completed_at INTEGER;
+         UPDATE operations SET status=CASE WHEN EXISTS(
+             SELECT 1 FROM json_each(operations.result,'$.items')
+             WHERE json_extract(value,'$.status') IN ('succeeded','ready')) THEN 'partial' ELSE 'failed' END
+         WHERE status='succeeded' AND plan IN (SELECT id FROM plans WHERE action IN ('packages.update','repositories.refresh'))
+             AND json_extract(result,'$.partial_failure')=1;",
+    )?;
+    init(db)
+}
+
+fn attached(db: &Connection, table: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_temp_master WHERE name=?)",
+        [table],
+        |r| r.get(0),
+    )?)
+}
+
+fn running(phase: &str) -> bool {
+    matches!(phase, "queued" | "fetching" | "verifying" | "applying")
+}
+
+pub(crate) fn batch_summary(items: Vec<Value>) -> Value {
+    let failed = items.iter().filter(|v| v["status"] == "failed").count();
+    let pending = items.iter().filter(|v| v["status"] == "pending").count();
+    json!({"partial_failure":failed>0 || pending>0,"failed":failed,"pending":pending,"items":items})
+}
+
+fn terminal_batch(summary: &Value) -> &'static str {
+    if summary["partial_failure"] == true {
+        if summary["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|i| matches!(i["status"].as_str(), Some("succeeded" | "ready")))
+        {
+            "partial"
+        } else {
+            "failed"
+        }
+    } else {
+        "succeeded"
+    }
+}
+
+fn saved_batch(db: &Connection, op: &str) -> Result<Option<Value>> {
+    let mut stmt = db.prepare("SELECT outcome FROM operation_items WHERE op=? ORDER BY ordinal")?;
+    let items = stmt
+        .query_map([op], |r| r.get::<_, String>(0))?
+        .map(|r| Ok(serde_json::from_str(&r?)?))
+        .collect::<Result<Vec<_>>>()?;
+    Ok((!items.is_empty()).then(|| batch_summary(items)))
+}
+
+fn warn_after_commit(receipt: &mut Value, message: &str) {
+    let warning = format!("The change was committed. Finalization reported: {message}");
+    if let Some(warnings) = receipt["warnings"].as_array_mut() {
+        warnings.push(json!(warning));
+    } else {
+        receipt["warnings"] = json!([warning]);
+    }
+}
+
+/// The activate transaction writes a compact success receipt. A failure after that
+/// commit must not downgrade an already visible activation.
+pub(crate) fn run_batch_item(
+    db: &Connection,
+    id: &str,
+    run: impl FnOnce() -> Result<Value>,
+) -> Result<Value> {
+    let tracked = attached(db, "current_operation")?;
+    if tracked {
+        db.execute_batch("CREATE TEMP TABLE IF NOT EXISTS current_item(package TEXT PRIMARY KEY); DELETE FROM temp.current_item;")?;
+        db.execute("INSERT INTO temp.current_item VALUES(?)", [id])?;
+    }
+    let item = match run() {
+        Ok(v) => json!({"id":id,"status":"succeeded","result":v}),
+        Err(e) if crate::error_code(&e) == "CANCELLED" => return Err(e),
+        Err(e) => json!({"id":id,"status":"failed","error":e.to_string()}),
+    };
+    if tracked {
+        db.execute("UPDATE operation_items SET outcome=? WHERE op IN (SELECT id FROM temp.current_operation)
+            AND package=? AND json_extract(outcome,'$.status')='pending'",params![item.to_string(),id])?;
+        let result: String = db.query_row("SELECT outcome FROM operation_items WHERE op IN (SELECT id FROM temp.current_operation) AND package=?", [id],|r|r.get(0))?;
+        let mut recorded: Value = serde_json::from_str(&result)?;
+        if recorded["status"] == "succeeded"
+            && let Some(message) = item["error"].as_str()
+        {
+            warn_after_commit(&mut recorded["result"], message);
+            db.execute("UPDATE operation_items SET outcome=? WHERE op IN (SELECT id FROM temp.current_operation) AND package=?",
+                params![recorded.to_string(), id])?;
+        }
+        return Ok(recorded);
+    }
+    Ok(item)
 }
 /// Persist the domain result in the same SQLite commit as its visible state.
 pub(crate) fn receipt(db: &Connection, result: &Value) -> Result<()> {
-    let enabled: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_temp_master WHERE name='current_operation')",
-        [],
-        |r| r.get(0),
-    )?;
-    if enabled {
+    if attached(db, "current_item")? {
+        db.execute("UPDATE operation_items SET outcome=json_object('id',package,'status','succeeded','result',json(?))
+            WHERE op IN (SELECT id FROM temp.current_operation) AND package IN (SELECT package FROM temp.current_item)",
+            [result.to_string()])?;
+    } else if attached(db, "current_operation")? {
         db.execute("UPDATE operations SET result=? WHERE id IN (SELECT id FROM temp.current_operation) AND status='applying'",[result.to_string()])?;
     }
     Ok(())
 }
 /// Link the cancellable staging window to the durable operation polled by clients.
 pub(crate) fn stage_phase(db: &Connection, phase: &str) -> Result<()> {
-    let attached: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_temp_master WHERE name='current_operation')",
-        [],
-        |r| r.get(0),
-    )?;
-    if !attached {
+    if !attached(db, "current_operation")? {
         return Ok(());
     }
     let status: Option<String> = db
@@ -46,6 +142,12 @@ pub(crate) fn stage_phase(db: &Connection, phase: &str) -> Result<()> {
             status != "cancelled",
             "CANCELLED: cancelled before publication"
         );
+        // Once one package committed, the batch has crossed its cancellation point.
+        let committed: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM operation_items WHERE
+            op IN (SELECT id FROM temp.current_operation) AND json_extract(outcome,'$.status')='succeeded')", [], |r|r.get(0))?;
+        if committed {
+            return Ok(());
+        }
         ensure!(db.execute("UPDATE operations SET status=? WHERE id IN (SELECT id FROM temp.current_operation) AND status!='cancelled'",[phase])?==1,"CANCELLED: cancelled before publication");
     }
     Ok(())
@@ -155,10 +257,20 @@ impl Context {
             );
         }
         let op = Uuid::new_v4().to_string();
-        self.db.execute(
-            "INSERT INTO operations(id,plan,status,owner) VALUES(?,?,'queued',?)",
+        let tx = self.db.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO operations(id,plan,status,owner,started_at) VALUES(?,?,'queued',?,unixepoch())",
             params![op, id, owner(std::process::id())],
         )?;
+        tx.execute(
+            "INSERT INTO operation_items(op,ordinal,package,outcome)
+            SELECT ?1,j.key,json_extract(j.value,'$.id'),
+                CASE WHEN json_type(j.value,'$.plan') IS NULL THEN j.value
+                     ELSE json_object('id',json_extract(j.value,'$.id'),'status','pending') END
+            FROM plans,json_each(plans.params,'$._batch') j WHERE plans.id=?2",
+            params![op, id],
+        )?;
+        tx.commit()?;
         Ok(json!({"operation_id":op,"status":"running","phase":"queued"}))
     }
     pub fn finish_apply(&self, op: &str) -> Result<Value> {
@@ -175,7 +287,7 @@ impl Context {
                 .execute("UPDATE clock SET generation=generation+1", [])?;
             let p: Value = serde_json::from_str(&row.1)?;
             self.db.execute_batch("CREATE TEMP TABLE IF NOT EXISTS current_operation(id TEXT PRIMARY KEY); DELETE FROM temp.current_operation;")?;
-            if p["all"] != true {
+            if p["all"] != true || p["_batch"].is_array() {
                 self.db
                     .execute("INSERT INTO temp.current_operation VALUES(?)", [op])?;
             }
@@ -186,21 +298,40 @@ impl Context {
                 m => engine::call(self, m, &p),
             }
         })();
-        self.db
-            .execute_batch("DROP TABLE IF EXISTS temp.current_operation")?;
-        match result {
-            Ok(v) => {
-                self.db.execute(
-                    "UPDATE operations SET status='succeeded',result=? WHERE id=?",
-                    params![v.to_string(), op],
-                )?;
-                Ok(json!({"operation_id":op,"status":"succeeded","result":v}))
+        self.db.execute_batch(
+            "DROP TABLE IF EXISTS temp.current_item; DROP TABLE IF EXISTS temp.current_operation",
+        )?;
+        let value = match result {
+            Ok(value) => value,
+            Err(error) => {
+                let receipt: Option<String> =
+                    self.db
+                        .query_row("SELECT result FROM operations WHERE id=?", [op], |row| {
+                            row.get(0)
+                        })?;
+                if let Some(raw) = receipt {
+                    let mut value: Value = serde_json::from_str(&raw)?;
+                    warn_after_commit(&mut value, &error.to_string());
+                    value
+                } else {
+                    self.db.execute(
+                        "UPDATE operations SET status='failed',error=?,completed_at=unixepoch()
+                        WHERE id=? AND status!='cancelled'",
+                        params![
+                            json!({"code":error_code(&error),"message":error.to_string()})
+                                .to_string(),
+                            op
+                        ],
+                    )?;
+                    return Err(error);
+                }
             }
-            Err(e) => {
-                self.db.execute("UPDATE operations SET status='failed',error=? WHERE id=? AND status!='cancelled'",params![json!({"code":error_code(&e),"message":e.to_string()}).to_string(),op])?;
-                Err(e)
-            }
-        }
+        };
+        self.db.execute(
+            "UPDATE operations SET status=?,result=?,completed_at=unixepoch() WHERE id=? AND status!='cancelled'",
+            params![terminal_batch(&value),value.to_string(),op],
+        )?;
+        self.operation("operations.status", &json!({"operation_id":op}))
     }
     pub fn apply(&self, id: &str, approvals: &[String]) -> Result<Value> {
         let accepted = self.start_apply(id, approvals)?;
@@ -225,16 +356,35 @@ impl Context {
                 != who.as_ref()
                 || who.is_none()
             {
-                self.db.execute("UPDATE operations SET status=CASE WHEN result IS NULL THEN 'failed' ELSE 'succeeded' END,error=CASE WHEN result IS NULL THEN ? END WHERE id=?",params![r#"{"code":"IO_ERROR","message":"Manager interrupted. Inspect installed state before retrying."}"#,id])?;
+                let interruption =
+                    json!({"code":"IO_ERROR","message":"Manager interrupted before completion."});
+                if let Some(summary) = saved_batch(&self.db, &id)? {
+                    let state = terminal_batch(&summary);
+                    let error = (summary["pending"].as_u64().unwrap_or(0) > 0)
+                        .then(|| interruption.to_string());
+                    self.db.execute("UPDATE operations SET status=?,result=?,error=?,completed_at=unixepoch() WHERE id=?",
+                        params![state,summary.to_string(),error,id])?;
+                } else {
+                    self.db.execute("UPDATE operations SET status=CASE WHEN result IS NULL THEN 'failed' ELSE 'succeeded' END,
+                        error=CASE WHEN result IS NULL THEN ? END,completed_at=unixepoch() WHERE id=?",params![interruption.to_string(),id])?;
+                }
             }
         }
         Ok(())
     }
     pub(crate) fn operation(&self, m: &str, p: &Value) -> Result<Value> {
         if m == "operations.list" {
-            let mut s=self.db.prepare("SELECT operations.id,action,status FROM operations JOIN plans ON plan=plans.id ORDER BY operations.rowid DESC LIMIT 100")?;
-            let items=s.query_map([],|r|Ok(json!({"operation_id":r.get::<_,String>(0)?,"action":r.get::<_,String>(1)?,"status":r.get::<_,String>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            return Ok(json!({"items":items}));
+            let mut stmt = self
+                .db
+                .prepare("SELECT id FROM operations ORDER BY rowid DESC")?;
+            let ids = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut page = registry::page(ids.into_iter().map(Value::String).collect(), p)?;
+            for item in page["items"].as_array_mut().expect("page of IDs") {
+                *item = self.operation("operations.status", &json!({"operation_id":item}))?;
+            }
+            return Ok(page);
         }
         let id = p["operation_id"]
             .as_str()
@@ -242,7 +392,7 @@ impl Context {
         if m == "operations.cancel" {
             ensure!(
                 self.db.execute(
-                    "UPDATE operations SET status='cancelled' WHERE id=? AND status IN ('queued','fetching','verifying')",
+                    "UPDATE operations SET status='cancelled',completed_at=unixepoch() WHERE id=? AND status IN ('queued','fetching','verifying')",
                     [id]
                 )? == 1,
                 "BUSY: operation passed its cancellation point"
@@ -251,22 +401,31 @@ impl Context {
         let row = self
             .db
             .query_row(
-                "SELECT status,result,error FROM operations WHERE id=?",
+                "SELECT status,result,error,started_at,completed_at,action FROM operations JOIN plans ON plan=plans.id WHERE operations.id=?",
                 [id],
                 |r| {
                     Ok((
                         r.get::<_, String>(0)?,
                         r.get::<_, Option<String>>(1)?,
                         r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<i64>>(3)?,
+                        r.get::<_, Option<i64>>(4)?,
+                        r.get::<_, String>(5)?,
                     ))
                 },
             )
             .optional()?;
-        let Some((phase, v, e)) = row else {
+        let Some((phase, v, e, started_at, completed_at, action)) = row else {
             bail!("INVALID_PARAMS: unknown operation")
         };
+        let result = match v {
+            Some(raw) => Some(serde_json::from_str::<Value>(&raw)?),
+            None => saved_batch(&self.db, id)?,
+        };
         Ok(
-            json!({"operation_id":id,"status":if ["queued","fetching","verifying","applying"].contains(&phase.as_str()){"running"}else{&phase},"phase":phase,"result":v.map(|s|serde_json::from_str::<Value>(&s)).transpose()?,"error":e.map(|s|serde_json::from_str::<Value>(&s)).transpose()?}),
+            json!({"operation_id":id,"action":action,"status":if running(&phase){"running"}else{&phase},"phase":phase,
+            "result":result,"error":e.map(|s|serde_json::from_str::<Value>(&s)).transpose()?,
+            "started_at":started_at,"completed_at":completed_at}),
         )
     }
 }

@@ -171,6 +171,89 @@ fn observe(db: &Connection, key: &str, branch: &str, commit: &str) -> Result<()>
     db.execute("INSERT INTO e_observed(key,branch,commit_oid) VALUES(?,?,?) ON CONFLICT(key,branch) DO UPDATE SET commit_oid=excluded.commit_oid",params![key,branch,commit])?;
     Ok(())
 }
+/// Keep the latest check independently from the branch baseline used to detect rewinds.
+fn record_check(
+    db: &Connection,
+    a: &Active,
+    head: &Value,
+    status: &str,
+    candidate: Option<&Value>,
+) -> Result<()> {
+    db.execute(
+        "INSERT INTO e_branch_checks(key,branch,commit_oid,status,checked_at,last_good)
+        VALUES(?,?,?,?,unixepoch(),?) ON CONFLICT(key,branch) DO UPDATE SET
+        commit_oid=excluded.commit_oid,status=excluded.status,checked_at=excluded.checked_at,
+        last_good=coalesce(excluded.last_good,e_branch_checks.last_good)",
+        params![
+            a.key(),
+            a.policy.selector,
+            head.as_str(),
+            status,
+            candidate.map(Value::to_string)
+        ],
+    )?;
+    Ok(())
+}
+
+fn remember_release(db: &Connection, a: &Active, candidate: &Value) -> Result<()> {
+    db.execute(
+        "INSERT INTO e_release_candidates(key,policy,candidate) VALUES(?,?,?)
+        ON CONFLICT(key,policy) DO UPDATE SET candidate=excluded.candidate",
+        params![
+            a.key(),
+            serde_json::to_string(&a.policy)?,
+            candidate.to_string()
+        ],
+    )?;
+    Ok(())
+}
+
+fn cached_release(db: &Connection, a: &Active) -> Result<Value> {
+    let candidate: Option<String> = db
+        .query_row(
+            "SELECT candidate FROM e_release_candidates
+        WHERE key=? AND policy=?",
+            params![a.key(), serde_json::to_string(&a.policy)?],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(candidate
+        .map(|s| serde_json::from_str(&s))
+        .transpose()?
+        .unwrap_or(Value::Null))
+}
+
+fn latest_check(ctx: &Context, a: &Active) -> Result<Value> {
+    if a.policy.kind != "branch" {
+        return Ok(Value::Null);
+    }
+    let row = ctx
+        .db
+        .query_row(
+            "SELECT commit_oid,status,checked_at,last_good FROM e_branch_checks
+        WHERE key=? AND branch=?",
+            params![a.key(), a.policy.selector],
+            |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, Option<String>>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((commit, status, at, candidate)) = row else {
+        return Ok(
+            json!({"branch":a.policy.selector,"commit":observed(ctx,&a.key(),&a.policy.selector)?,"status":"unknown","checked_at":null}),
+        );
+    };
+    Ok(
+        json!({"branch":a.policy.selector,"commit":commit,"status":status,"checked_at":at,
+        "cached_candidate":candidate.map(|v|serde_json::from_str::<Value>(&v)).transpose()?}),
+    )
+}
+
 fn policy(c: &registry::Candidate, p: &Value) -> Policy {
     Policy {
         kind: c.policy.clone(),
@@ -190,6 +273,29 @@ fn selector(policy: &Policy) -> Value {
     }
     v
 }
+fn catalog(ctx: &Context, a: &Active) -> Result<Value> {
+    if a.uuid == DEV_UUID {
+        return Ok(json!({"publication":"dev","source":null,"releases":[]}));
+    }
+    registry::bound_catalog(ctx, &a.uuid, &a.name, &a.policy.selector)
+}
+
+fn yanked_warnings(ctx: &Context, a: &Active) -> Result<Vec<String>> {
+    if matches!(a.policy.kind.as_str(), "fixed" | "release")
+        && catalog(ctx, a)?["releases"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|v| v["version"] == a.version && v["yanked"] == true)
+    {
+        return Ok(vec![format!(
+            "Release {} is marked yanked by its publisher.",
+            a.version
+        )]);
+    }
+    Ok(Vec::new())
+}
+
 fn snapshot_info(ctx: &Context, i: &Installed) -> Result<Value> {
     let a = &i.active;
     let manifest = a.typed()?;
@@ -200,9 +306,15 @@ fn snapshot_info(ctx: &Context, i: &Installed) -> Result<Value> {
     v["active_revision"] = json!(a.revision);
     v["installed"] = json!(true);
     v["pinned"] = json!(i.hold);
-    v["tracking"] = json!({"kind":a.policy.kind,"ref":a.source_ref,"distribution":a.policy.distribution,"selector":a.policy.selector});
+    v["tracking"] = json!({"kind":a.policy.kind,"ref":a.source_ref,"distribution":a.policy.distribution,"selector":a.policy.selector,"prerelease":a.policy.prerelease});
     v["missing_dependencies"] = json!(runtime::missing(&manifest));
     v["last_observed_commit"] = json!(observed(ctx, &a.key(), &a.policy.selector)?);
+    v["last_observation"] = latest_check(ctx, a)?;
+    let cached = catalog(ctx, a)?;
+    v["known_releases"] = json!(registry::known_releases(ctx, &a.uuid, &a.name)?);
+    for attr in ["publication", "source", "releases"] {
+        v[attr] = cached[attr].clone();
+    }
     Ok(v)
 }
 fn guard_candidate(
@@ -243,6 +355,51 @@ fn guard_candidate(
     }
     Ok(())
 }
+fn review_manifest(
+    ctx: &Context,
+    key: &str,
+    manifest: Option<&registry::Manifest>,
+    plan: &mut Value,
+) -> Result<()> {
+    let (missing, warnings, checked) = if let Some(m) = manifest {
+        registry::host_compatible(m)?;
+        check_exports(ctx, key, m)?;
+        let missing = runtime::missing(m);
+        let warnings = missing
+            .iter()
+            .map(|name| {
+                format!("Install {name} and make it available on PATH before running this utility.")
+            })
+            .collect();
+        (missing, warnings, "checked")
+    } else {
+        (Vec::new(), vec!["The catalog provides artifact compatibility, size and digest. Dependency and exported command checks require the downloaded manifest.".to_owned()], "deferred")
+    };
+    plan["missing_dependencies"] = json!(missing);
+    plan["dependency_check"] = json!(checked);
+    plan["warnings"] = json!(warnings);
+    Ok(())
+}
+
+pub(crate) fn review_dev(
+    ctx: &Context,
+    manifest: &registry::Manifest,
+    plan: &mut Value,
+) -> Result<()> {
+    review_manifest(
+        ctx,
+        &format!("{DEV_UUID}/{}", manifest.package.name),
+        Some(manifest),
+        plan,
+    )
+}
+
+fn source_work(source: &Value, mode: &str) -> Value {
+    json!({"alias":source["alias"],"mode":mode,"catalog_ref":source["catalog_ref"],
+           "catalog_commit":source["catalog_commit"],"error":source["error"],
+           "status":source["status"],"last_refresh":source["last_refresh"]})
+}
+
 fn plan_one(ctx: &Context, method: &str, p: &Value, refresh: bool) -> Result<Value> {
     let id = field(p, "id")?;
     let mut query = p.clone();
@@ -259,6 +416,25 @@ fn plan_one(ctx: &Context, method: &str, p: &Value, refresh: bool) -> Result<Val
         if refresh && !yes(p, "offline") {
             registry::refresh(ctx, &i.active.alias(ctx)?)?;
         }
+        if method == "packages.track" {
+            let existing = &i.active.policy;
+            if p["branch"].is_null() && p["version"].is_null() && !yes(p, "release") {
+                let current = selector(existing);
+                for key in ["branch", "release", "version"] {
+                    if !current[key].is_null() {
+                        query[key] = current[key].clone();
+                    }
+                }
+            }
+            if query["branch"].is_null() && existing.kind != "branch" {
+                if query["distribution"].is_null() {
+                    query["distribution"] = json!(existing.distribution);
+                }
+                if query["prerelease"].is_null() && query["version"].is_null() {
+                    query["prerelease"] = json!(existing.prerelease);
+                }
+            }
+        }
         if method == "packages.update" {
             query = selector(&i.active.policy);
             query["offline"] = json!(yes(p, "offline"));
@@ -272,6 +448,15 @@ fn plan_one(ctx: &Context, method: &str, p: &Value, refresh: bool) -> Result<Val
     let key = format!("{}/{}", candidate.uuid, candidate.name);
     let inst = find_key(ctx, &key)?;
     let desired = policy(&candidate, &query);
+    let mut v = p.clone();
+    let source =
+        registry::bound_catalog(ctx, &candidate.uuid, &candidate.name, &candidate.selector)?;
+    let mode = if refresh && !yes(p, "offline") {
+        "fetched"
+    } else {
+        "cached"
+    };
+    v["source_work"] = json!([source_work(&source["source"], mode)]);
     if method == "packages.install"
         && let Some(i) = &inst
     {
@@ -279,16 +464,20 @@ fn plan_one(ctx: &Context, method: &str, p: &Value, refresh: bool) -> Result<Val
             i.active.policy == desired,
             "POLICY_CONFLICT: use track to change tracking policy"
         );
-        let mut v = p.clone();
+        review_manifest(ctx, &key, Some(&i.active.typed()?), &mut v)?;
+        v["_active"] = json!(i.active.revision);
         v["_existing"] = json!(key);
         v["_generation"] = json!(i.generation);
         return Ok(v);
     }
     guard_candidate(ctx, &candidate, inst.as_ref(), p)?;
-    let mut v = p.clone();
     v["_generation"] = json!(generation(ctx, &key)?);
     v["_policy"] = json!(desired);
     v["_observed"] = json!(observed(ctx, &key, &candidate.selector)?);
+    if let Some(i) = &inst {
+        v["_active"] = json!(i.active.revision);
+    }
+    review_manifest(ctx, &key, candidate.manifest.as_ref(), &mut v)?;
     v["_target"] = serde_json::to_value(candidate)?;
     Ok(v)
 }
@@ -306,25 +495,39 @@ pub fn plan(ctx: &Context, method: &str, p: &Value) -> Result<Value> {
                 );
                 continue;
             }
-            if !yes(p, "offline") {
-                let alias = a.alias(ctx)?;
-                let err = sources
-                    .entry(alias.clone())
-                    .or_insert_with(|| registry::refresh(ctx, &alias).err().map(|e| e.to_string()));
-                if let Some(error) = err {
-                    items.push(json!({"id":id,"status":"failed","error":error}));
-                    continue;
+            let alias = a.alias(ctx)?;
+            if !sources.contains_key(&alias) {
+                let (mode, err) = if yes(p, "offline") {
+                    ("cached", None)
+                } else {
+                    match registry::refresh(ctx, &alias) {
+                        Ok(_) => ("fetched", None),
+                        Err(e) => ("failed", Some(e.to_string())),
+                    }
+                };
+                let mut work = source_work(&catalog(ctx, a)?["source"], mode);
+                if let Some(e) = err {
+                    work["error"] = json!(e);
                 }
+                sources.insert(alias.clone(), work);
+            }
+            if sources[&alias]["mode"] == "failed" {
+                items.push(json!({"id":id,"status":"failed","error":sources[&alias]["error"]}));
+                continue;
             }
             let mut single = p.clone();
             single["id"] = json!(id);
             single["all"] = json!(false);
             match plan_one(ctx, method, &single, false) {
-                Ok(frozen) => items.push(json!({"id":id,"plan":frozen})),
+                Ok(mut frozen) => {
+                    frozen["source_work"] = json!([sources[&alias]]);
+                    items.push(json!({"id":id,"plan":frozen}));
+                }
                 Err(e) => items.push(json!({"id":id,"status":"failed","error":e.to_string()})),
             }
         }
         let mut v = p.clone();
+        v["source_work"] = json!(sources.into_values().collect::<Vec<_>>());
         v["_batch"] = json!(items);
         return Ok(v);
     }
@@ -345,6 +548,10 @@ pub fn plan(ctx: &Context, method: &str, p: &Value) -> Result<Value> {
             reviewed["_active"] = json!(i.active.revision);
             if method == "packages.rollback" {
                 reviewed["_rollback"] = maintenance::history(ctx, "plan.rollback", p)?;
+                reviewed["warnings"] = reviewed["_rollback"]["warnings"].clone();
+            }
+            if method == "packages.pin" {
+                reviewed["warnings"] = json!(yanked_warnings(ctx, &i.active)?);
             }
             if method == "packages.uninstall" {
                 reviewed["_impact"] =
@@ -390,6 +597,14 @@ fn activate(ctx: &Context, a: &Active, hold: bool, op_id: Option<&str>) -> Resul
     )?;
     if a.policy.kind == "branch" && !hold {
         observe(&tx, &key, &a.policy.selector, &a.commit)?;
+        let candidate = json!({"commit":a.commit,"tree":a.tree,"version":a.version});
+        record_check(&tx, a, &json!(a.commit), "activated", Some(&candidate))?;
+    } else if matches!(a.policy.kind.as_str(), "fixed" | "release") && !hold {
+        remember_release(
+            &tx,
+            a,
+            &json!({"commit":a.commit,"tree":a.tree,"version":a.version,"artifact":a.artifact}),
+        )?;
     }
     if let Some(op_id) = op_id {
         tx.execute("UPDATE e_journal SET phase='activated' WHERE op=?", [op_id])?;
@@ -452,6 +667,7 @@ fn apply_one(ctx: &Context, p: &Value) -> Result<Value> {
     {
         let result =
             json!({"id":i.active.id(ctx)?,"status":"up_to_date","revision":i.active.revision});
+        crate::transactions::stage_phase(&ctx.db, "applying")?;
         let tx = ctx.db.unchecked_transaction()?;
         if c.policy == "branch" {
             observe(&tx, &key, &c.selector, &c.commit)?;
@@ -626,23 +842,18 @@ pub fn call(ctx: &Context, method: &str, p: &Value) -> Result<Value> {
                 &frozen
             };
             if let Some(batch) = p["_batch"].as_array() {
-                let items: Vec<_> = batch
-                    .iter()
-                    .map(|i| {
-                        if let Some(v) = i.get("plan") {
-                            match apply_one(ctx, v) {
-                                Ok(r) => json!({"id":i["id"],"status":"succeeded","result":r}),
-                                Err(e) => {
-                                    json!({"id":i["id"],"status":"failed","error":e.to_string()})
-                                }
-                            }
-                        } else {
-                            i.clone()
-                        }
-                    })
-                    .collect();
-                let partial = items.iter().any(|i| i["status"] == "failed");
-                return Ok(json!({"items":items,"partial_failure":partial}));
+                let mut items = Vec::new();
+                for item in batch {
+                    let outcome = if let Some(v) = item.get("plan") {
+                        crate::transactions::run_batch_item(&ctx.db, field(item, "id")?, || {
+                            apply_one(ctx, v)
+                        })?
+                    } else {
+                        item.clone()
+                    };
+                    items.push(outcome);
+                }
+                return Ok(crate::transactions::batch_summary(items));
             }
             apply_one(ctx, p)
         }
@@ -682,7 +893,12 @@ pub fn call(ctx: &Context, method: &str, p: &Value) -> Result<Value> {
                 "UPDATE e_install SET hold=?,generation=generation+1 WHERE key=? AND hold<>?",
                 params![hold, i.active.key(), hold],
             )?;
-            let result = json!({"id":i.active.id(ctx)?,"pinned":hold});
+            let warnings = if hold {
+                yanked_warnings(ctx, &i.active)?
+            } else {
+                Vec::new()
+            };
+            let result = json!({"id":i.active.id(ctx)?,"pinned":hold,"warnings":warnings});
             crate::transactions::receipt(&tx, &result)?;
             tx.commit()?;
             Ok(result)
@@ -708,40 +924,92 @@ fn updates(ctx: &Context, p: &Value) -> Result<Value> {
         {
             continue;
         }
+        if yes(p, "refresh") && !yes(p, "offline") && !i.hold && a.policy.kind != "dev" {
+            let alias = a.alias(ctx)?;
+            sources
+                .entry(alias.clone())
+                .or_insert_with(|| registry::refresh(ctx, &alias).err().map(|e| e.to_string()));
+        }
+        let cached = catalog(ctx, a)?;
+        let publication = cached["publication"].as_str().unwrap_or("unknown");
         let outcome = (|| -> Result<Value> {
             if i.hold || a.policy.kind == "dev" {
                 return Ok(
                     json!({"status":if i.hold{"pinned"}else{"dev"},"update_available":false}),
                 );
             }
-            if yes(p, "refresh") && !yes(p, "offline") {
-                let alias = a.alias(ctx)?;
-                let err = sources
-                    .entry(alias.clone())
-                    .or_insert_with(|| registry::refresh(ctx, &alias).err().map(|e| e.to_string()));
-                if let Some(e) = err {
-                    bail!("{e}")
-                }
+            ensure!(
+                publication != "unpublished",
+                "PACKAGE_NOT_FOUND: package is unpublished in its bound catalog"
+            );
+            if publication == "published" && !registry::has_cached_objects(ctx, &a.uuid)? {
+                return Ok(json!({"status":"unknown","update_available":null,
+                    "error":"Git objects are unavailable in the local cache. Refresh this repository to check for updates."}));
             }
             let mut query = selector(&a.policy);
             query["cached"] = json!(true);
             let candidate = registry::resolve(ctx, &id, &query)?;
             guard_candidate(ctx, &candidate, Some(&i), p)?;
+            let mut plan = json!({});
+            review_manifest(ctx, &a.key(), candidate.manifest.as_ref(), &mut plan)?;
             let changed = if a.policy.kind == "branch" {
                 candidate.tree != a.tree
             } else {
                 candidate.version != a.version || candidate.artifact != a.artifact
             };
-            if a.policy.kind == "branch" && !changed {
+            if a.policy.kind == "branch" && !changed && publication == "published" {
                 observe(&ctx.db, &a.key(), &a.policy.selector, &candidate.commit)?;
             }
             Ok(
-                json!({"status":if changed{"available"}else{"up_to_date"},"update_available":changed,"commit":candidate.commit,"tree":candidate.tree,"version":candidate.version}),
+                json!({"status":if changed{"available"}else{"up_to_date"},"update_available":changed,
+                "commit":candidate.commit,"tree":candidate.tree,"version":candidate.version,"artifact":candidate.artifact,
+                "warnings":plan["warnings"],"missing_dependencies":plan["missing_dependencies"],"dependency_check":plan["dependency_check"]}),
             )
         })();
         let mut item = outcome.unwrap_or_else(
             |e| json!({"status":"blocked","error":e.to_string(),"update_available":null}),
         );
+        let candidate = item["commit"].is_string().then(
+            || json!({"commit":item["commit"],"tree":item["tree"],"version":item["version"],"artifact":item["artifact"]}),
+        );
+        if publication == "stale" && !i.hold {
+            item["status"] = json!("stale");
+            item["update_available"] = Value::Null;
+            item["error"] = cached["source"]["error"].clone();
+        }
+        if a.policy.kind == "branch" && !i.hold {
+            let status = item["status"].as_str().unwrap_or("unknown");
+            record_check(
+                &ctx.db,
+                a,
+                &cached["source"]["observed_head"],
+                status,
+                candidate.as_ref(),
+            )?;
+        }
+        item["last_observation"] = latest_check(ctx, a)?;
+        let mut last_good = match candidate {
+            Some(candidate) => {
+                if matches!(a.policy.kind.as_str(), "fixed" | "release") {
+                    remember_release(&ctx.db, a, &candidate)?;
+                }
+                candidate
+            }
+            None if matches!(a.policy.kind.as_str(), "fixed" | "release") => {
+                cached_release(&ctx.db, a)?
+            }
+            None => item["last_observation"]["cached_candidate"].clone(),
+        };
+        if !last_good.is_null() {
+            last_good["update_available"] = json!(if a.policy.kind == "branch" {
+                last_good["tree"] != a.tree
+            } else {
+                last_good["version"] != a.version || last_good["artifact"] != json!(a.artifact)
+            });
+            item["cached_candidate"] = last_good;
+        }
+        item["publication"] = cached["publication"].clone();
+        item["source"] = cached["source"].clone();
         item["id"] = json!(id);
         items.push(item);
     }

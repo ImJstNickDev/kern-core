@@ -253,10 +253,11 @@ pub(super) fn history(ctx: &Context, method: &str, p: &Value) -> Result<Value> {
         let prev: Active = serde_json::from_str(&raw)?;
         let available = prev.dir(ctx).try_exists()?;
         if matches!(method, "packages.rollback" | "plan.rollback") {
-            if prev.revision != a.revision && available {
+            if (prev.revision != a.revision || prev.policy != a.policy) && available {
                 verify(ctx, &prev)?;
                 check_exports(ctx, &a.key(), &prev.typed()?)?;
-                let target = json!({"revision":prev.revision,"policy":prev.policy,"version":prev.version,"commit":prev.commit});
+                let warnings = yanked_warnings(ctx, &prev)?;
+                let target = json!({"warnings":warnings,"pinned":true,"revision":prev.revision,"policy":prev.policy,"version":prev.version,"commit":prev.commit});
                 if method == "plan.rollback" {
                     return Ok(target);
                 }
@@ -265,7 +266,9 @@ pub(super) fn history(ctx: &Context, method: &str, p: &Value) -> Result<Value> {
                     "PLAN_STALE: rollback target changed"
                 );
                 activate(ctx, &prev, true, None)?;
-                return snapshot_info(ctx, &lookup(ctx, &a.key())?);
+                let mut result = snapshot_info(ctx, &lookup(ctx, &a.key())?)?;
+                result["warnings"] = json!(warnings);
+                return Ok(result);
             }
         } else {
             items.push(json!({"revision":prev.revision,"version":prev.version,"commit":prev.commit,"tree":prev.tree,"policy":prev.policy,"sequence":seq,"timestamp":at,"available":available,"raw_tag":prev.raw_tag,"artifact":prev.artifact}));

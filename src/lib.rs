@@ -183,11 +183,11 @@ impl Context {
             bin,
         };
         let version: i64 = ctx.db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version == 0 {
+        if version < 2 {
             let _guard = ctx.lock()?;
             let current: i64 = ctx.db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
             ensure!(
-                current <= 1,
+                current <= 2,
                 "SCHEMA_UNSUPPORTED: database version {current}"
             );
             if current == 0 {
@@ -196,12 +196,18 @@ impl Context {
                 transactions::init(&tx)?;
                 registry::init(&tx)?;
                 engine::init(&tx)?;
-                tx.pragma_update(None, "user_version", 1)?;
+                tx.pragma_update(None, "user_version", 2)?;
+                tx.commit()?;
+            } else if current == 1 {
+                let tx = ctx.db.unchecked_transaction()?;
+                transactions::migrate_v1(&tx)?;
+                engine::init(&tx)?;
+                tx.pragma_update(None, "user_version", 2)?;
                 tx.commit()?;
             }
         } else {
             ensure!(
-                version == 1,
+                version == 2,
                 "SCHEMA_UNSUPPORTED: database version {version}"
             );
         }

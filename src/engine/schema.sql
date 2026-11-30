@@ -22,3 +22,10 @@ CREATE TABLE IF NOT EXISTS e_shims(
     removing INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS e_purge(key TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS e_branch_checks(
+    key TEXT NOT NULL, branch TEXT NOT NULL, commit_oid TEXT, status TEXT NOT NULL,
+    checked_at INTEGER NOT NULL, last_good TEXT, PRIMARY KEY(key,branch)
+);
+CREATE TABLE IF NOT EXISTS e_release_candidates(
+    key TEXT NOT NULL, policy TEXT NOT NULL, candidate TEXT NOT NULL, PRIMARY KEY(key,policy)
+);

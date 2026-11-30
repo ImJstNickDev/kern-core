@@ -612,7 +612,7 @@ pub fn entries(cache: &Path, tree: &str, recursive: bool, max_files: usize) -> R
     }
     Ok(out)
 }
-pub fn extract(cache: &Path, tree: &str, dest: &Path, limits: Limits) -> Result<()> {
+pub fn payload_entries(cache: &Path, tree: &str, limits: Limits) -> Result<Vec<Entry>> {
     let files = entries(cache, tree, true, limits.files)?;
     let total = files
         .iter()
@@ -622,6 +622,10 @@ pub fn extract(cache: &Path, tree: &str, dest: &Path, limits: Limits) -> Result<
         total <= limits.payload_bytes,
         "INTEGRITY_ERROR: payload exceeds configured size limit"
     );
+    Ok(files)
+}
+pub fn extract(cache: &Path, tree: &str, dest: &Path, limits: Limits) -> Result<()> {
+    let files = payload_entries(cache, tree, limits)?;
     let stage = crate::payload::StagingRoot::open(dest)?;
     for e in files {
         let file = stage.file(&e.name, e.mode == "100755")?;

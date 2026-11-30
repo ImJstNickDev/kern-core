@@ -420,7 +420,10 @@ pub fn plan_install(ctx: &Context, p: &Value) -> Result<Value> {
     let path = Path::new(field(p, "path")?).canonicalize()?;
     payload::check_limits(&path, registry::limits(ctx)?)?;
     let manifest = registry::validate_payload(&path)?;
-    Ok(json!({"path":path,"name":manifest.package.name,"digest":payload::digest(&path)?}))
+    let mut plan =
+        json!({"path":path,"name":manifest.package.name,"digest":payload::digest(&path)?});
+    engine::review_dev(ctx, &manifest, &mut plan)?;
+    Ok(plan)
 }
 pub fn install(ctx: &Context, p: &Value) -> Result<Value> {
     let src = Path::new(field(p, "path")?);
