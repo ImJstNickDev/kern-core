@@ -12,6 +12,7 @@ import tarfile
 import tempfile
 import tomllib
 import unittest
+from contextlib import closing
 from pathlib import Path
 
 BINARY = str(Path(sys.argv.pop(1)).resolve())
@@ -181,7 +182,7 @@ size = {len(data)}
         self.index.write_text(self.index.read_text() + self.asset(archive, "any-linux"))
         self.add_repo()
         self.cli("install", "lab/tool", "--distribution", "artifact", "--offline", "--yes")
-        with sqlite3.connect(self.root / "data" / "kern" / "kern.db") as db:
+        with closing(sqlite3.connect(self.root / "data" / "kern" / "kern.db")) as db:
             installed = json.loads(db.execute("SELECT active FROM e_install").fetchone()[0])
         self.assertEqual(pack.get("payload_sha256_v1"), installed["digest"])
         self.assertEqual(pack["sha256"], hashlib.sha256(archive.read_bytes()).hexdigest())
