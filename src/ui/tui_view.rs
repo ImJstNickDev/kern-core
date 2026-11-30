@@ -47,6 +47,88 @@ fn chosen<'a>(
     let mut state = ListState::default().with_selected(Some(at));
     f.render_stateful_widget(list, area, &mut state);
 }
+// Keep list previews scannable. The detail action opens the full manifest and history.
+fn preview(page: usize, row: &serde_json::Value) -> String {
+    let columns = |v: &serde_json::Value, fields: &[&str]| {
+        fields
+            .iter()
+            .filter_map(|key| v[*key].as_str())
+            .filter(|text| !text.is_empty())
+            .map(super::super::safe)
+            .collect::<Vec<_>>()
+            .join("  ·  ")
+    };
+    if page == 0 {
+        let label = inline(&row["label"]);
+        let fields: &[&str] = match label.as_str() {
+            "Installed" => &["id", "version", "source_ref"],
+            "Updates" => &["id", "status"],
+            "Repositories" => &["alias", "auth", "status"],
+            _ => &["action", "status"],
+        };
+        let mut lines: Vec<_> = row["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|item| columns(item, fields))
+            .collect();
+        if lines.is_empty() {
+            lines.push(
+                match label.as_str() {
+                    "Installed" => "No utilities installed.",
+                    "Updates" => "No packages to check.",
+                    "Repositories" => "No sources configured.",
+                    _ => "No recent operations.",
+                }
+                .into(),
+            );
+        }
+        return lines.join("\n");
+    }
+    if page == 1 || page == 2 {
+        let mut lines = vec![name(row)];
+        let desc = row["description"]
+            .as_str()
+            .or_else(|| row["manifest"]["package"]["description"].as_str());
+        if let Some(text) = desc {
+            lines.push(super::super::safe(text));
+        }
+        lines.push(String::new());
+        for (key, label) in [
+            ("version", "Version"),
+            ("source_ref", "Following"),
+            ("origin", "Source"),
+            ("publisher", "Publisher"),
+            ("category", "Category"),
+            ("status", "Status"),
+        ] {
+            if let Some(value) = row[key].as_str().filter(|s| !s.is_empty()) {
+                lines.push(format!("{label}  {}", super::super::safe(value)));
+            }
+        }
+        if row["pinned"] == true {
+            lines.push("Updates on hold".into());
+        }
+        if let Some(branches) = row["tracking"]["branches"]
+            .as_array()
+            .filter(|v| !v.is_empty())
+        {
+            lines.push(format!(
+                "Branches  {}",
+                branches.iter().map(inline).collect::<Vec<_>>().join(", ")
+            ));
+        }
+        if let Some(c) = row["commit"].as_str() {
+            lines.push(format!(
+                "Commit  {}",
+                c.chars().take(12).collect::<String>()
+            ));
+        }
+        lines.push("\nd  Package details".into());
+        return lines.join("\n");
+    }
+    info(row)
+}
 pub(super) fn draw(f: &mut Frame, a: &App) {
     let area = f.area();
     if area.height < 7 || area.width < 20 {
@@ -171,7 +253,11 @@ pub(super) fn draw(f: &mut Frame, a: &App) {
         }
     }
     if a.focus || split {
-        let value = a.rows.get(a.row).map(info).unwrap_or_default();
+        let value = a
+            .rows
+            .get(a.row)
+            .map(|row| preview(a.page, row))
+            .unwrap_or_default();
         f.render_widget(
             Paragraph::new(value)
                 .wrap(Wrap { trim: false })

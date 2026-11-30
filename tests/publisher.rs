@@ -35,3 +35,22 @@ fn author_round_trip() {
     assert_eq!(o.stdout, b"counter\n");
     assert!(!invoke(&["dev", "init", "bad/name"]).status.success());
 }
+
+#[test]
+fn init_can_populate_the_current_empty_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let package = temp.path().join("package");
+    std::fs::create_dir(&package).unwrap();
+    let o = Command::new(env!("CARGO_BIN_EXE_kern"))
+        .args(["dev", "init", "sample", "--path", "."])
+        .current_dir(&package)
+        .env("HOME", temp.path())
+        .env_remove("XDG_CONFIG_HOME")
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_STATE_HOME")
+        .env_remove("XDG_CACHE_HOME")
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(package.join("bin/sample").is_file());
+}

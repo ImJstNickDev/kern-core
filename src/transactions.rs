@@ -275,6 +275,54 @@ impl Context {
 mod tests {
     use super::*;
     #[test]
+    fn two_clients_invalidate_plans_and_can_cancel_before_publication() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let open = || -> Result<Context> {
+            Ok(Context {
+                db: Connection::open(root.path().join("db"))?,
+                data: root.path().into(),
+                config: root.path().into(),
+                state: root.path().into(),
+                bin: root.path().into(),
+                cache: root.path().into(),
+            })
+        };
+        let writer = open()?;
+        let reader = open()?;
+        init(&writer.db)?;
+        registry::init(&writer.db)?;
+        engine::init(&writer.db)?;
+        let change = json!({"key":"network.timeout_seconds","value":10});
+        let original = reader.plan("config.set", &change)?;
+        let later = writer.plan("config.set", &change)?;
+        writer.apply(later["plan_id"].as_str().unwrap(), &[])?;
+        let stale = reader
+            .apply(original["plan_id"].as_str().unwrap(), &[])
+            .unwrap_err();
+        assert_eq!(error_code(&stale), "PLAN_STALE");
+
+        // Simulate the worker at the point where the payload is being read.
+        let p = writer.plan("config.set", &change)?;
+        let op = writer.start_apply(p["plan_id"].as_str().unwrap(), &[])?;
+        let id = op["operation_id"].as_str().unwrap();
+        writer
+            .db
+            .execute_batch("CREATE TEMP TABLE current_operation(id TEXT)")?;
+        writer
+            .db
+            .execute("INSERT INTO current_operation VALUES(?)", [id])?;
+        stage_phase(&writer.db, "verifying")?;
+        assert_eq!(
+            reader.operation("operations.cancel", &op)?["status"],
+            "cancelled"
+        );
+        assert_eq!(
+            error_code(&stage_phase(&writer.db, "applying").unwrap_err()),
+            "CANCELLED"
+        );
+        Ok(())
+    }
+    #[test]
     fn recovery_reports_the_committed_outcome() -> Result<()> {
         let tmp = tempfile::tempdir()?;
         let ctx = Context {

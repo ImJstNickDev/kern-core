@@ -146,7 +146,11 @@ pub(super) fn run(
     // Same foreground process group as the caller lets the terminal and shell
     // stop/resume both processes together. Also forward signals sent to Kern alone.
     let signals = [libc::SIGINT, libc::SIGHUP, libc::SIGTERM, libc::SIGQUIT];
-    let mut sigs = signal_hook::iterator::Signals::new(signals)?;
+    use signal_hook::{
+        iterator::{SignalsInfo, exfiltrator::WithOrigin},
+        low_level::siginfo::Cause,
+    };
+    let mut sigs = SignalsInfo::<WithOrigin>::new(signals)?;
     let handle = sigs.handle();
     let mut child = p
         .command
@@ -156,10 +160,17 @@ pub(super) fn run(
     let guard = std::sync::Arc::new(std::sync::Mutex::new(Some(pid)));
     let running = guard.clone();
     let listener = std::thread::spawn(move || {
-        for signal in sigs.forever() {
+        for origin in sigs.forever() {
+            // A Linux terminal already delivered this keystroke to the whole
+            // foreground group. Signals sent to the supervisor PID need forwarding.
+            if matches!(origin.signal, libc::SIGINT | libc::SIGQUIT)
+                && origin.cause == Cause::Kernel
+            {
+                continue;
+            }
             if let Some(pid) = *running.lock().unwrap_or_else(|e| e.into_inner()) {
                 unsafe {
-                    libc::kill(pid, signal);
+                    libc::kill(pid, origin.signal);
                 }
             }
         }

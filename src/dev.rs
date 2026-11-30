@@ -43,7 +43,9 @@ fn package_init(p: &Value) -> Result<Value> {
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     fs::create_dir_all(parent)?;
-    if let Ok(meta) = path.symlink_metadata() {
+    let existing = path.try_exists()?;
+    if existing {
+        let meta = path.symlink_metadata()?;
         ensure!(
             meta.is_dir() && fs::read_dir(path)?.next().is_none(),
             "INVALID_PARAMS: package directory must be empty"
@@ -61,7 +63,38 @@ fn package_init(p: &Value) -> Result<Value> {
         0o755,
     )?;
     write_new(&root.join("package.toml"), manifest.as_bytes(), 0o644)?;
-    fs::rename(root, path)?;
+    if existing {
+        // Keep the existing directory identity: callers may be standing in it.
+        let directory = File::open(path)?;
+        directory.lock()?;
+        let own_stage = stage.path().canonicalize()?;
+        for item in fs::read_dir(path)? {
+            ensure!(
+                item?.path().canonicalize()? == own_stage,
+                "INVALID_PARAMS: package directory changed"
+            );
+        }
+        rustix::fs::renameat_with(
+            rustix::fs::CWD,
+            root.join("bin"),
+            rustix::fs::CWD,
+            path.join("bin"),
+            rustix::fs::RenameFlags::NOREPLACE,
+        )?;
+        if let Err(err) = fs::hard_link(root.join("package.toml"), path.join("package.toml")) {
+            fs::rename(path.join("bin"), root.join("bin"))?;
+            return Err(err.into());
+        }
+        directory.sync_all()?;
+    } else {
+        rustix::fs::renameat_with(
+            rustix::fs::CWD,
+            root,
+            rustix::fs::CWD,
+            path,
+            rustix::fs::RenameFlags::NOREPLACE,
+        )?;
+    }
     Ok(json!({"package":name,"path":path}))
 }
 fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
