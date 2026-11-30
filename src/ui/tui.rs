@@ -77,6 +77,7 @@ enum Act {
     Rollback,
     Uninstall,
     Purge,
+    PurgeRetained,
     Update,
     UpdateAll,
     UpdateMarked,
@@ -107,6 +108,7 @@ impl Act {
             Self::Rollback => "Rollback",
             Self::Uninstall => "Uninstall",
             Self::Purge => "Uninstall and purge",
+            Self::PurgeRetained => "Purge retained data by package ID",
             Self::Update => "Update selected package",
             Self::UpdateAll => "Update all",
             Self::UpdateMarked => "Update marked packages",
@@ -140,6 +142,26 @@ impl Field {
         }
     }
 }
+#[derive(Clone, Copy, Default)]
+struct PlanOptions {
+    offline: bool,
+    rewind: bool,
+}
+impl PlanOptions {
+    fn supports_rewind(method: &str, target: &Value) -> bool {
+        target["branch"].is_string() || method == "packages.update"
+    }
+    fn params(self, method: &str, target: &Value) -> Value {
+        let mut p = target.clone();
+        if self.offline {
+            p["offline"] = json!(true);
+        }
+        if self.rewind && Self::supports_rewind(method, target) {
+            p["allow_rewind"] = json!(true);
+        }
+        p
+    }
+}
 enum Dialog {
     None,
     Actions {
@@ -156,7 +178,7 @@ enum Dialog {
         choices: Vec<(String, Value)>,
         at: usize,
         method: String,
-        id: String,
+        options: PlanOptions,
     },
     Confirm {
         plan: Value,
@@ -171,7 +193,7 @@ enum Dialog {
     },
 }
 enum Answer {
-    Rows(u64, Vec<Value>),
+    Rows(u64, Vec<Value>, Option<String>),
     Detail(String, String),
     Plan(Value),
     Choices(String, String, Vec<(String, Value)>),
@@ -193,6 +215,8 @@ struct App {
     row: usize,
     focus: bool,
     rows: Vec<Value>,
+    cursors: Vec<String>,
+    next_cursor: Option<String>,
     dialog: Dialog,
     status: String,
     generation: u64,
@@ -214,6 +238,79 @@ struct App {
 }
 fn entries(v: Value) -> Vec<Value> {
     v["items"].as_array().cloned().unwrap_or_default()
+}
+fn all_pages(ctx: &Context, method: &str, p: &Value) -> Result<Value> {
+    let mut params = p.clone();
+    let mut output = ctx.query(method, &params)?;
+    while let Some(cursor) = output["next_cursor"].as_str() {
+        params["cursor"] = json!(cursor);
+        let mut page = ctx.query(method, &params)?;
+        output["items"]
+            .as_array_mut()
+            .context("missing list items")?
+            .append(page["items"].as_array_mut().context("missing list items")?);
+        output["next_cursor"] = page["next_cursor"].take();
+    }
+    Ok(output)
+}
+
+fn dashboard(ctx: &Context) -> Result<Vec<Value>> {
+    let mut summary = Vec::new();
+    let mut warnings = Vec::new();
+    for (label, method) in [
+        ("Installed", "packages.list"),
+        ("Updates", "updates.list"),
+        ("Repositories", "repositories.list"),
+        ("Recent activity", "operations.list"),
+    ] {
+        let mut items = if method == "operations.list" {
+            entries(ctx.query(method, &json!({"limit":5}))?)
+        } else {
+            entries(all_pages(ctx, method, &json!({}))?)
+        };
+        for item in &items {
+            let warning = match method {
+                "packages.list" => item["missing_dependencies"]
+                    .as_array()
+                    .filter(|v| !v.is_empty())
+                    .map(|deps| {
+                        format!(
+                            "{} requires {}. Install the missing commands and run kern doctor {}.",
+                            name(item),
+                            deps.iter().map(inline).collect::<Vec<_>>().join(", "),
+                            name(item)
+                        )
+                    }),
+                "repositories.list" if !item["error"].is_null() => Some(format!(
+                    "{} · {}. Check the source with kern repo doctor {}, then refresh.",
+                    name(item),
+                    info(&item["error"]),
+                    name(item)
+                )),
+                "updates.list" if !item["error"].is_null() => {
+                    Some(format!("{} · {}", name(item), info(&item["error"])))
+                }
+                _ => None,
+            };
+            if let Some(message) = warning {
+                warnings.push(json!({"message":message}));
+            }
+        }
+        if method == "updates.list" {
+            items.retain(|v| v["update_available"] == true);
+        }
+        if method == "operations.list" {
+            items.truncate(5);
+        }
+        summary.push(json!({"label":label,"count":items.len(),"items":items}));
+    }
+    if !warnings.is_empty() {
+        summary.insert(
+            0,
+            json!({"label":"Warnings","count":warnings.len(),"items":warnings}),
+        );
+    }
+    Ok(summary)
 }
 fn name(v: &Value) -> String {
     ["id", "alias", "name", "label", "operation_id", "key"]
@@ -267,6 +364,7 @@ Enter or a   Open actions
 d   Inspect selected package
 Space   Mark an update
 r   Plan a catalog refresh
+[ / ]   Previous / next result page
 c   Request cancellation
 Esc   Close dialog
 q   Quit";
@@ -330,6 +428,8 @@ impl App {
             row: 0,
             focus: false,
             rows: vec![],
+            cursors: vec![],
+            next_cursor: None,
             dialog: Dialog::None,
             status: "Reading local state".into(),
             generation: 0,
@@ -373,64 +473,55 @@ impl App {
         }
         self.last_refresh = Instant::now();
         let page = self.page;
-        let mut filters = json!({"query":self.search});
+        let mut filters = json!({"limit":25});
+        if let Some(cursor) = self.cursors.last() {
+            filters["cursor"] = json!(cursor);
+        }
+        if page == 1 {
+            filters["query"] = json!(self.search);
+        }
         for (k, v) in [
             ("repo", &self.repo),
             ("tag", &self.tag),
             ("category", &self.category),
         ] {
-            if !v.is_empty() {
+            if page == 1 && !v.is_empty() {
                 filters[k] = json!(v)
             }
         }
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let data = Context::open().and_then(|ctx| -> Result<Vec<Value>> {
+            let data = Context::open().and_then(|ctx| -> Result<_> {
                 let v = match page {
-                    0 => {
-                        let mut summary = vec![];
-                        for (label, method) in [
-                            ("Installed", "packages.list"),
-                            ("Updates", "updates.list"),
-                            ("Repositories", "repositories.list"),
-                            ("Recent activity", "operations.list"),
-                        ] {
-                            let output = ctx.query(method, &json!({}))?;
-                            let items = entries(output);
-                            let count = if method == "updates.list" {
-                                items
-                                    .iter()
-                                    .filter(|v| v["update_available"] == true)
-                                    .count()
-                            } else {
-                                items.len()
-                            };
-                            summary.push(json!({"label":label,"count":count,"items":items}));
-                        }
-                        return Ok(summary);
-                    }
+                    0 => return Ok((dashboard(&ctx)?, None)),
                     1 => ctx.query("packages.search", &filters)?,
-                    2 => ctx.query("packages.list", &json!({}))?,
-                    3 => ctx.query("updates.list", &json!({}))?,
-                    4 => ctx.query("repositories.list", &json!({}))?,
-                    5 => ctx.query("operations.list", &json!({}))?,
+                    2 => ctx.query("packages.list", &filters)?,
+                    3 => ctx.query("updates.list", &filters)?,
+                    4 => ctx.query("repositories.list", &filters)?,
+                    5 => ctx.query("operations.list", &filters)?,
                     _ => {
                         let config = ctx.query("config.get", &json!({}))?;
-                        return Ok(vec![
-                            json!({"label":"Paths","paths":config["paths"]}),
-                            json!({"label":"Settings","settings":config["settings"]}),
-                        ]);
+                        return Ok((
+                            vec![
+                                json!({"label":"Paths","paths":config["paths"]}),
+                                json!({"label":"Settings","settings":config["settings"]}),
+                            ],
+                            None,
+                        ));
                     }
                 };
-                Ok(entries(v))
+                let next = v["next_cursor"].as_str().map(str::to_owned);
+                Ok((entries(v), next))
             });
             let _ = tx.send(match data {
-                Ok(v) => Answer::Rows(generation, v),
+                Ok((v, next)) => Answer::Rows(generation, v, next),
                 Err(e) => Answer::QueryFailed(generation, e.to_string()),
             });
         });
     }
     fn page(&mut self, page: usize) {
+        self.cursors.clear();
+        self.next_cursor = None;
         self.page = page;
         self.row = 0;
         self.scroll = 0;
@@ -471,7 +562,8 @@ impl App {
     fn process(&mut self) {
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
-                Answer::Rows(id, rows) if id == self.generation => {
+                Answer::Rows(id, rows, next) if id == self.generation => {
+                    self.next_cursor = next;
                     let selected = self.rows.get(self.row).map(name);
                     self.rows = rows;
                     self.row = selected
@@ -523,10 +615,16 @@ impl App {
                     self.status.clear();
                     self.dialog = Dialog::Choose {
                         title: format!("Tracking · {id}"),
-                        choices,
+                        choices: choices
+                            .into_iter()
+                            .map(|(label, mut p)| {
+                                p["id"] = json!(id);
+                                (label, p)
+                            })
+                            .collect(),
                         at: 0,
                         method,
-                        id,
+                        options: PlanOptions::default(),
                     };
                 }
                 Answer::Accepted(op) => {
@@ -548,8 +646,12 @@ impl App {
                         inline(&out["operation_id"])
                     );
                     self.refresh();
-                    if let Some(next) = self.queue.pop() {
-                        self.plan("packages.update", json!({"id":next}));
+                    if out["status"] == "succeeded" {
+                        if let Some(next) = self.queue.pop() {
+                            self.update_choice(json!({"id":next}));
+                        }
+                    } else {
+                        self.queue.clear();
                     }
                 }
                 Answer::Failure(e) => {
@@ -561,14 +663,37 @@ impl App {
             }
         }
     }
+    fn update_choice(&mut self, target: Value) {
+        let label = target["id"]
+            .as_str()
+            .unwrap_or("All installed packages")
+            .to_owned();
+        self.dialog = Dialog::Choose {
+            title: "Update options".into(),
+            choices: vec![(label, target)],
+            at: 0,
+            method: "packages.update".into(),
+            options: PlanOptions::default(),
+        };
+    }
     fn actions(&self) -> Vec<Act> {
         use Act::*;
         match self.page {
             0 => vec![Doctor, Help],
             1 => vec![Inspect, Install, Search, Filter],
             2 => vec![
-                Inspect, Run, Track, Update, Pin, Unpin, Rollback, Expose, Unexpose, Uninstall,
+                Inspect,
+                Run,
+                Track,
+                Update,
+                Pin,
+                Unpin,
+                Rollback,
+                Expose,
+                Unexpose,
+                Uninstall,
                 Purge,
+                PurgeRetained,
             ],
             3 => vec![Inspect, Update, UpdateMarked, UpdateAll, Refresh],
             4 => vec![Add, Refresh, Doctor, Enable, Disable, Rename, Remove],
@@ -674,11 +799,13 @@ impl App {
             },
             Inspect => self.job("Reading package details", move |ctx| {
                 let p = json!({"id": id});
-                let package = ctx.query("packages.info", &p)?;
-                let mut out = info(&package);
+                let mut package = ctx.query("packages.info", &p)?;
+                let readme = package.as_object_mut().and_then(|o| o.remove("readme")).unwrap_or_default();
+                let mut out = readme.as_str().map(|text| format!("{}\n\n",super::safe(text))).unwrap_or_default();
+                out.push_str(&info(&package));
                 out.push_str("\n\nDeclared permissions are informational. The process runs with your user privileges.");
                 for (title,method) in [("Versions","packages.versions"),("Activation history","packages.history")] {
-                    if let Ok(data) = ctx.query(method, &p) {
+                    if let Ok(data) = all_pages(ctx,method,&p) {
                         out.push_str(&format!("\n\n{title}\n{}", info(&data)));
                     }
                 }
@@ -687,7 +814,7 @@ impl App {
             Install | Track => {
                 let method = if matches!(action, Install) { "packages.install" } else { "packages.track" };
                 self.job("Reading tracking choices", move |ctx| {
-                    let data = ctx.query("packages.versions", &json!({"id": id}))?;
+                    let data = all_pages(ctx,"packages.versions", &json!({"id": id}))?;
                     let choices = tracking_choices(&data);
                     if choices.is_empty() { bail!("No published tracking choice available") }
                     Ok(Answer::Choices(method.into(), id, choices))
@@ -715,11 +842,11 @@ impl App {
             }
             Doctor => self.query("system.doctor",json!({}),"Diagnostics"),
             Collect => self.plan("system.gc",json!({})),
-            UpdateAll => self.plan("packages.update",json!({"all":true})),
+            UpdateAll => self.update_choice(json!({"all":true})),
             UpdateMarked => {
                 self.queue = self.marked.iter().rev().cloned().collect();
                 if let Some(next) = self.queue.pop() {
-                    self.plan("packages.update",json!({"id":next}));
+                    self.update_choice(json!({"id":next}));
                 } else {
                     self.status = "Use Space to mark packages".into();
                 }
@@ -728,12 +855,9 @@ impl App {
             Disable => self.plan("repositories.disable",json!({"alias":alias})),
             Remove => self.plan("repositories.remove",json!({"alias":alias})),
             Uninstall => self.plan("packages.uninstall",json!({"id":id})),
+            PurgeRetained => self.form(action,vec![Field::new("id","Package ID with retained data","")]),
             Purge => self.plan("packages.uninstall",json!({"id":id,"purge":true})),
-            Update => {
-                let rewind = item["error"].as_str().is_some_and(|e|e.starts_with("BRANCH_REWIND:"))
-                    || item["error"]["code"]=="BRANCH_REWIND";
-                self.plan("packages.update",json!({"id":id,"allow_rewind":rewind}));
-            }
+            Update => self.update_choice(json!({"id":id})),
             Pin => self.plan("packages.pin",json!({"id":id})),
             Unpin => self.plan("packages.unpin",json!({"id":id})),
             Rollback => self.plan("packages.rollback",json!({"id":id})),
@@ -767,6 +891,10 @@ impl App {
             Act::Expose => {
                 p["id"] = row.map(name).map(Value::from).unwrap_or_default();
                 self.plan("shims.expose", p)
+            }
+            Act::PurgeRetained => {
+                p["purge"] = json!(true);
+                self.plan("packages.uninstall", p)
             }
             Act::Unexpose => self.plan("shims.unexpose", p),
             Act::Configure(key, _, _) => {
@@ -845,7 +973,7 @@ impl App {
                 choices,
                 at,
                 method,
-                id,
+                options,
                 ..
             } => {
                 if dir != 0 {
@@ -853,9 +981,16 @@ impl App {
                         .saturating_add_signed(dir)
                         .min(choices.len().saturating_sub(1));
                 }
+                if k.code == KeyCode::Char('o') {
+                    options.offline = !options.offline;
+                }
+                if k.code == KeyCode::Char('w')
+                    && PlanOptions::supports_rewind(method, &choices[*at].1)
+                {
+                    options.rewind = !options.rewind;
+                }
                 if k.code == KeyCode::Enter {
-                    let mut p = choices[*at].1.clone();
-                    p["id"] = json!(id);
+                    let p = options.params(method, &choices[*at].1);
                     let method = method.clone();
                     self.plan(&method, p);
                 }
@@ -934,6 +1069,23 @@ impl App {
                     self.page(c as usize - '1' as usize)
                 }
             }
+            KeyCode::Char(']') if self.next_cursor.is_some() => {
+                self.cursors.push(self.next_cursor.take().unwrap());
+                self.rows.clear();
+                self.row = 0;
+                self.scroll = 0;
+                self.read_state = ReadState::Initial;
+                self.refresh();
+            }
+            KeyCode::Char('[') if !self.cursors.is_empty() => {
+                self.cursors.pop();
+                self.next_cursor = None;
+                self.rows.clear();
+                self.row = 0;
+                self.scroll = 0;
+                self.read_state = ReadState::Initial;
+                self.refresh();
+            }
             KeyCode::Left => self.page((self.page + PAGES.len() - 1) % PAGES.len()),
             KeyCode::Right => self.page((self.page + 1) % PAGES.len()),
             KeyCode::Tab | KeyCode::BackTab => self.focus = !self.focus,
@@ -990,4 +1142,34 @@ pub(super) fn show() -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn cached_tracking_and_branch_rewind_are_user_selected() {
+        let v = json!({"branches":["main"],"items":[{"version":"1.0.0","git_source":true,"yanked":true}]});
+        let choices = tracking_choices(&v);
+        let yanked = choices
+            .iter()
+            .find(|(_, p)| p["version"] == "1.0.0")
+            .unwrap();
+        let branch = choices.iter().find(|(_, p)| p["branch"] == "main").unwrap();
+        let options = PlanOptions {
+            offline: true,
+            rewind: true,
+        };
+        let fixed = options.params("packages.track", &yanked.1);
+        assert!(
+            fixed["offline"] == true
+                && fixed["allow_yanked"] == true
+                && fixed["allow_rewind"] != true
+        );
+        assert_eq!(
+            options.params("packages.track", &branch.1)["allow_rewind"],
+            true
+        );
+        assert!(PlanOptions::default().params("packages.track", &branch.1)["allow_rewind"] != true);
+    }
 }

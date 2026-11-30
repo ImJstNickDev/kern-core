@@ -867,7 +867,18 @@ pub fn call(ctx: &Context, method: &str, p: &Value) -> Result<Value> {
                     .as_str()
                     .is_none_or(|r| i.active.alias(ctx).ok().as_deref() == Some(r))
                 {
-                    items.push(snapshot_info(ctx, &i)?);
+                    let metadata = &i.active.manifest["package"];
+                    if p["category"]
+                        .as_str()
+                        .is_none_or(|c| metadata["category"] == c)
+                        && p["tag"].as_str().is_none_or(|t| {
+                            metadata["tags"]
+                                .as_array()
+                                .is_some_and(|tags| tags.iter().any(|tag| tag == t))
+                        })
+                    {
+                        items.push(snapshot_info(ctx, &i)?);
+                    }
                 }
             }
             registry::page(items, p)
@@ -1013,5 +1024,7 @@ fn updates(ctx: &Context, p: &Value) -> Result<Value> {
         item["id"] = json!(id);
         items.push(item);
     }
-    Ok(json!({"items":items,"cached":!yes(p,"refresh") || yes(p,"offline")}))
+    let mut out = registry::page(items, p)?;
+    out["cached"] = json!(!yes(p, "refresh") || yes(p, "offline"));
+    Ok(out)
 }

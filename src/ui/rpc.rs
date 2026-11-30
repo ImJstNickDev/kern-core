@@ -56,6 +56,7 @@ fn query_allowed(m: &str) -> bool {
             | "packages.history"
             | "updates.list"
             | "shims.list"
+            | "operations.list"
             | "config.get"
             | "runtime.run"
     )
@@ -65,11 +66,12 @@ fn fields(method: &str) -> &'static [&'static str] {
     match method {
         "packages.search" => &["query", "repo", "tag", "category", "limit", "cursor"],
         "packages.list" => &["available", "repo", "limit", "cursor", "tag", "category"],
-        "repositories.list" | "shims.list" => &["limit", "cursor"],
+        "repositories.list" | "shims.list" | "operations.list" => &["limit", "cursor"],
         "updates.list" => &["id", "limit", "cursor", "offline"],
         "repositories.info" => &["alias"],
         "repositories.doctor" => &["alias", "offline"],
-        "packages.info" | "packages.versions" | "packages.history" => &["id"],
+        "packages.info" => &["id"],
+        "packages.versions" | "packages.history" => &["id", "limit", "cursor"],
         "runtime.run" => &[
             "id",
             "command",
@@ -148,6 +150,7 @@ fn check_params(m: &str, p: &Value) -> std::result::Result<(), RpcError> {
         "url",
         "auth",
         "asset_auth",
+        "expected_account",
         "catalog_branch",
         "command",
         "query",
@@ -204,14 +207,50 @@ fn check_params(m: &str, p: &Value) -> std::result::Result<(), RpcError> {
     {
         return Err(RpcError::Params("timeout_ms must be 1 through 60000"));
     }
-    match m {
-        "repositories.info" | "repositories.doctor" => {
-            required(p, "alias")?;
+    if p["approvals"].as_array().is_some_and(|a| {
+        a.iter().any(|v| {
+            !matches!(
+                v.as_str(),
+                Some("trust" | "confirm_purge" | "allow_rewind" | "allow_yanked")
+            )
+        })
+    }) {
+        return Err(RpcError::Params("Unknown approval"));
+    }
+    for (field, allowed) in [
+        ("distribution", &["git", "artifact"][..]),
+        ("auth", &["local", "ssh", "gh", "public"][..]),
+        ("asset_auth", &["gh"][..]),
+    ] {
+        if p[field].as_str().is_some_and(|s| !allowed.contains(&s)) {
+            return Err(RpcError::Params("Unknown option"));
         }
-        "packages.info" | "packages.versions" | "packages.history" | "runtime.run" => {
-            required(p, "id")?;
-        }
-        _ => {}
+    }
+    let keys: &[&str] = match m {
+        "repositories.add" => &["alias", "url"],
+        "repositories.rename" => &["alias", "new_alias"],
+        "repositories.info"
+        | "repositories.doctor"
+        | "repositories.enable"
+        | "repositories.remove"
+        | "repositories.disable" => &["alias"],
+        "packages.info" | "packages.versions" | "packages.history" | "packages.install"
+        | "packages.track" | "packages.pin" | "packages.unpin" | "packages.rollback"
+        | "packages.uninstall" | "shims.expose" | "runtime.run" => &["id"],
+        "shims.unexpose" => &["name"],
+        "dev.install" => &["path"],
+        "config.set" => &["key"],
+        _ => &[],
+    };
+    for key in keys {
+        required(p, key)?;
+    }
+    if m == "config.set" && !(p["value"].is_string() || p["value"].is_i64() || p["value"].is_u64())
+    {
+        return Err(RpcError::Params("Expected an integer setting"));
+    }
+    if p.get("input").is_some() && p.get("input_base64").is_some() {
+        return Err(RpcError::Params("Choose one input encoding"));
     }
     Ok(())
 }

@@ -535,21 +535,18 @@ fn package(ctx: &Context, id: &str) -> Result<(Repository, Index)> {
 pub(crate) fn page(items: Vec<Value>, p: &Value) -> Result<Value> {
     let skip = match &p["cursor"] {
         Value::Null => 0,
-        Value::String(s) => s
+        Value::String(s) if !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()) => s
             .parse::<usize>()
-            .map_err(|_| anyhow!("INVALID_PARAMS: invalid cursor"))?,
+            .context("INVALID_PARAMS: invalid cursor")?,
+        _ => bail!("INVALID_PARAMS: invalid cursor"),
+    };
+    let limit = match &p["limit"] {
+        Value::Null => 100,
         n => n
             .as_u64()
-            .context("INVALID_PARAMS: invalid cursor")?
-            .try_into()?,
+            .filter(|n| (1..=1000).contains(n))
+            .context("INVALID_PARAMS: limit must be 1 through 1000")? as usize,
     };
-    let limit = p["limit"]
-        .as_u64()
-        .map_or(items.len(), |n| usize::try_from(n).unwrap_or(usize::MAX));
-    ensure!(
-        limit > 0 || items.is_empty(),
-        "INVALID_PARAMS: limit must be positive"
-    );
     let end = skip.saturating_add(limit).min(items.len());
     let next = (end < items.len()).then(|| end.to_string());
     Ok(json!({"items":items.get(skip..end).unwrap_or(&[]),"next_cursor":next}))
@@ -690,9 +687,10 @@ pub fn call(ctx: &Context, method: &str, p: &Value) -> Result<Value> {
                         semver::Version::parse(&v.version).expect("validated version"),
                     )
                 });
-                Ok(
-                    json!({"id":format!("{}/{}",r.alias,i.package.name),"items":releases,"branches":i.tracking.branches}),
-                )
+                let mut out = page(releases.into_iter().map(|r| json!(r)).collect(), p)?;
+                out["id"] = json!(format!("{}/{}", r.alias, i.package.name));
+                out["branches"] = json!(i.tracking.branches);
+                Ok(out)
             }
         }
         "packages.search" => {

@@ -607,3 +607,13 @@ fn git_materialization_keeps_the_open_staging_root_for_nested_files() {
     );
     assert_eq!(fs::read_dir(original).unwrap().count(), 0);
 }
+
+#[test]
+fn pages_are_bounded_and_invalid_args_fail_even_for_empty_results() {
+    assert!(page(vec![], &json!({"limit":0})).is_err());
+    assert!(page(vec![], &json!({"limit":1001})).is_err());
+    assert!(page(vec![], &json!({"cursor":"-1"})).is_err());
+    let first = page((0..101).map(|n| json!(n)).collect(), &json!({})).unwrap();
+    assert_eq!(first["items"].as_array().unwrap().len(), 100);
+    assert_eq!(first["next_cursor"], "100");
+}

@@ -68,3 +68,28 @@ fn runtime_resolution_errors_leave_child_stdout_empty_even_with_json_requested()
     );
     assert!(String::from_utf8_lossy(&out.stderr).contains("PACKAGE_NOT_FOUND"));
 }
+
+#[test]
+fn list_clients_accept_a_cursor_after_the_last_record() {
+    let profile = tempfile::tempdir().unwrap();
+    for args in [vec!["repo", "list"], vec!["shims", "list"], vec!["updates"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_kern"))
+            .env("HOME", profile.path())
+            .env_remove("XDG_DATA_HOME")
+            .env_remove("XDG_CONFIG_HOME")
+            .env_remove("XDG_STATE_HOME")
+            .env_remove("XDG_CACHE_HOME")
+            .arg("--json")
+            .args(&args)
+            .args(["--limit", "2", "--cursor", "3"])
+            .output()
+            .unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(output.status.success(), "{args:?} {data}");
+        assert_eq!(data["result"]["items"], serde_json::json!([]));
+        assert_eq!(
+            data["result"].get("next_cursor"),
+            Some(&serde_json::Value::Null)
+        );
+    }
+}

@@ -289,3 +289,68 @@ fn explicitly_purging_an_uninstalled_package_clears_its_retained_data() -> Resul
     assert!(!file.exists());
     Ok(())
 }
+
+#[test]
+fn list_filters_precede_paging_and_every_list_exposes_the_final_cursor() -> Result<()> {
+    let root = TempDir::new()?;
+    let ctx = context(&root)?;
+    let src = fixture(root.path(), "hello")?;
+    let template = fs::read_to_string(src.join("package.toml"))?;
+    for (name, category) in [
+        ("aaa", "other"),
+        ("bbb", "tools"),
+        ("ccc", "tools"),
+        ("ddd", "tools"),
+    ] {
+        let manifest = template.replace("example", name).replace(
+            "[package]",
+            &format!("[package]\ncategory='{category}'\ntags=['{category}']"),
+        );
+        fs::write(src.join("package.toml"), manifest)?;
+        install_dev(&ctx, &src)?;
+        call(&ctx, "shims.expose", &json!({"id":name,"as":name}))?;
+    }
+    for method in ["packages.list", "shims.list", "updates.list"] {
+        let (key, want) = if method == "shims.list" {
+            ("name", "ddd")
+        } else {
+            ("id", "dev/ddd")
+        };
+        let first = call(&ctx, method, &json!({"limit":3}))?;
+        assert_eq!(first["items"].as_array().unwrap().len(), 3, "{method}");
+        assert_eq!(first["next_cursor"], "3", "{method}");
+        let last = call(&ctx, method, &json!({"cursor":"3","limit":3}))?;
+        assert_eq!(last["items"].as_array().unwrap().len(), 1);
+        assert_eq!(last["items"][0][key], want);
+        assert_eq!(last.get("next_cursor"), Some(&Value::Null));
+    }
+    for filter in ["category", "tag"] {
+        let last = call(
+            &ctx,
+            "packages.list",
+            &json!({filter:"tools","repo":"dev","limit":2,"cursor":"2"}),
+        )?;
+        assert_eq!(last["items"].as_array().unwrap().len(), 1);
+        assert_eq!(last["items"][0]["id"], "dev/ddd");
+        assert_eq!(last["next_cursor"], Value::Null);
+    }
+    Ok(())
+}
+
+#[test]
+fn purge_refusal_has_its_own_code_and_preserves_installation() -> Result<()> {
+    let root = TempDir::new()?;
+    let ctx = context(&root)?;
+    install_dev(&ctx, &fixture(root.path(), "purge")?)?;
+    let plan = ctx.plan("packages.uninstall", &json!({"id":"example","purge":true}))?;
+    let id = plan["plan_id"].as_str().unwrap();
+    let err = ctx
+        .start_apply(id, &["trust".into(), "allow_rewind".into()])
+        .unwrap_err();
+    assert_eq!(crate::error_code(&err), "PURGE_CONFIRMATION_REQUIRED");
+    assert_eq!(
+        ctx.query("packages.info", &json!({"id":"example"}))?["installed"],
+        true
+    );
+    Ok(())
+}
