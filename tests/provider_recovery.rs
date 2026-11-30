@@ -2,8 +2,8 @@
 fn isolated_provider_recovery_and_redaction() {
     let output = std::process::Command::new("python3")
         .args([
-            "-c",
-            include_str!("provider_recovery.py"),
+            "-B",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/provider_recovery.py"),
             env!("CARGO_BIN_EXE_kern"),
         ])
         .status()

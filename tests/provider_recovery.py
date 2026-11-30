@@ -14,6 +14,8 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
+from tui_session import tui
+
 BINARY = str(Path(sys.argv.pop(1)).resolve())
 MARKER = "KERN_SYNTHETIC_PROVIDER_DIAGNOSTIC_MARKER"
 ORIGIN = "git@github.com:fixture/tools.git"
@@ -62,6 +64,7 @@ class Providers(unittest.TestCase):
         package = self.repo / "packages" / "tool"
         self.cli("dev", "init", "tool", "--path", package)
         # Ordinary incompressible bytes leave enough real pipe traffic to observe a partial file.
+        (package / "README.md").write_text("Fixture documentation. \u202eDISPLAY-SAFE\u202c\x07\n")
         (package / "data.bin").write_bytes(random.Random(123).randbytes(192 * 1024))
         self.commit()
         self.git("tag", TAG)
@@ -249,6 +252,41 @@ sys.stdout.buffer.write(data[limit:])
         self.assertIn("AUTH_FAILED", source["error"])
         with closing(sqlite3.connect(self.root / "data" / "kern" / "kern.db")) as db:
             self.assertNotIn(MARKER, "\n".join(db.iterdump()))
+
+        with tui(BINARY, self.env, self.root) as terminal:
+            terminal.key(b"6")
+            terminal.wait(b"repositories.refresh")
+            terminal.wait(b"AUTH_FAILED")
+            self.assertNotIn(MARKER.encode(), terminal.seen)
+
+    def test_readme_visible_text_survives_cli_and_rpc(self):
+        for adapter, info in (
+            ("cli", self.cli("info", REMOTE)),
+            ("rpc", self.rpc("packages.info", {"id": REMOTE})),
+        ):
+            with self.subTest(adapter=adapter):
+                self.assertIn("DISPLAY-SAFE", info["readme"])
+                for control in ("\u202e", "\u202c", "\x07"):
+                    self.assertNotIn(control, info["readme"])
+        human = subprocess.check_output(
+            [BINARY, "info", REMOTE], env=self.env, cwd=self.root, text=True
+        )
+        self.assertIn("DISPLAY-SAFE", human)
+        for control in ("\u202e", "\u202c", "\x07"):
+            self.assertNotIn(control, human)
+
+    def test_installed_utility_runs_after_removal_of_entire_fetch_cache(self):
+        shutil.rmtree(self.root / "cache" / "kern")
+        result = subprocess.run(
+            [BINARY, "run", REMOTE],
+            env=self.env,
+            cwd=self.root,
+            capture_output=True,
+            check=True,
+            timeout=10,
+        )
+        self.assertEqual(result.stdout, b"tool\n")
+        self.assert_previous()
 
     def test_interrupted_partial_asset_transfer_retries_cleanly(self):
         hold = self.root / "hold"

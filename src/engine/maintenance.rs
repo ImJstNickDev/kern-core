@@ -18,18 +18,7 @@ pub(super) fn readme(ctx: &Context, a: &Active) -> Result<Option<String>> {
     );
     let mut bytes = Vec::new();
     file.take(65536).read_to_end(&mut bytes)?;
-    Ok(Some(
-        String::from_utf8_lossy(&bytes)
-            .chars()
-            .map(|c| {
-                if c.is_control() && !matches!(c, '\n' | '\t') {
-                    '�'
-                } else {
-                    c
-                }
-            })
-            .collect(),
-    ))
+    Ok(Some(crate::payload::readme_text(&bytes)))
 }
 use std::{
     collections::{HashMap, HashSet},

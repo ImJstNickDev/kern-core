@@ -680,7 +680,10 @@ pub fn call(ctx: &Context, method: &str, p: &Value) -> Result<Value> {
                         .ok()
                         .and_then(|b| parse_manifest(&b).ok());
                 info["manifest"] = json!(manifest);
-                let readme=transport::blob(&cache,commit,&format!("{path}/README.md"),256*1024).ok().map(|b|String::from_utf8_lossy(&b).chars().filter(|c|matches!(c,'\n'|'\t')||!c.is_control()&&!matches!(*c,'\u{061c}'|'\u{200e}'|'\u{200f}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')).collect::<String>());
+                let readme =
+                    transport::blob(&cache, commit, &format!("{path}/README.md"), 256 * 1024)
+                        .ok()
+                        .map(|bytes| crate::payload::readme_text(&bytes));
                 info["readme"] = json!(readme);
                 Ok(info)
             } else {
