@@ -346,16 +346,41 @@ fn change(ctx: &Context, method: &str, p: &Value, m: &ArgMatches) -> Result<Valu
         &approvals,
     )
 }
-fn show(v: &Value, machine: bool, quiet: bool) {
+fn columns(item: &Value, keys: &[&str]) -> String {
+    keys.iter()
+        .filter_map(|k| item.get(*k))
+        .filter(|v| !v.is_null())
+        .map(super::text)
+        .collect::<Vec<_>>()
+        .join("  ")
+}
+fn show(method: &str, v: &Value, machine: bool, quiet: bool) {
     if machine {
         println!("{}", json!({"schema":1,"ok":true,"result":v}))
     } else if !quiet {
+        if v["plan_id"].is_string() {
+            println!("{}", super::text(v));
+            return;
+        }
+        let v = v.get("result").unwrap_or(v);
         if let Some(items) = v["items"].as_array() {
             if items.is_empty() {
                 println!("No items.")
             } else {
                 for it in items {
-                    println!("{}", super::text(it))
+                    let keys: &[&str] = match method {
+                        "packages.search" => &["id", "description", "status"],
+                        "packages.list" => &["id", "version", "source_ref", "description"],
+                        "repositories.list" => &["alias", "status", "auth", "url"],
+                        "shims.list" => &["name", "command", "path"],
+                        "updates.list" | "packages.update" => &["id", "status", "version", "error"],
+                        _ => &[],
+                    };
+                    if keys.is_empty() {
+                        println!("{}", super::text(it));
+                    } else {
+                        println!("{}", columns(it, keys));
+                    }
                 }
             }
             if let Some(fields) = v.as_object() {
@@ -364,6 +389,21 @@ fn show(v: &Value, machine: bool, quiet: bool) {
                         println!("{}  {}", super::safe(name), super::text(value));
                     }
                 }
+            }
+        } else if matches!(
+            method,
+            "packages.install" | "packages.track" | "packages.update"
+        ) && v["id"].is_string()
+        {
+            println!("{}", columns(v, &["id", "version", "source_ref", "status"]));
+            if let Some(commit) = v["commit"].as_str() {
+                println!("Commit  {commit}");
+            }
+            if let Some(deps) = v["missing_dependencies"]
+                .as_array()
+                .filter(|a| !a.is_empty())
+            {
+                println!("Missing commands  {}", super::text(&json!(deps)));
             }
         } else {
             println!("{}", super::text(v))
@@ -559,7 +599,12 @@ fn dispatch(root: &ArgMatches) -> Result<i32> {
         data["partial_failure"] = json!(refresh["result"]["failed"].as_u64().unwrap_or(0) > 0);
         data["refresh"] = refresh["result"].clone();
     }
-    show(&data, enabled(root, "json"), enabled(root, "quiet"));
+    show(
+        &method,
+        &data,
+        enabled(root, "json"),
+        enabled(root, "quiet"),
+    );
     let result = data.get("result").unwrap_or(&data);
     if result["failed"].as_u64().is_some_and(|n| n > 0)
         || result["partial_failure"] == true

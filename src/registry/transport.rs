@@ -1,5 +1,6 @@
 use super::{Limits, oid, safe_path, valid_ref};
 use crate::Result;
+use anyhow::Context as _;
 use anyhow::{anyhow, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -376,9 +377,80 @@ where
 {
     command_bytes(git(None, Some(cache)).args(args), max, 60, "git")
 }
+/// Kern initializes this bare repository itself. Refuse a modified cache configuration
+/// before invoking Git within it (including origin rewrites, helpers and includes).
+fn verify_bare_config(cache: &Path) -> Result<()> {
+    let config = cache.join("config");
+    let meta = match fs::symlink_metadata(&config) {
+        Ok(m) => m,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    ensure!(
+        meta.is_file() && meta.len() <= 16384,
+        "INTEGRITY_ERROR: unexpected Git cache configuration file"
+    );
+    let config_data = command_bytes(
+        git(None, None)
+            .args(["config", "--no-includes", "--null", "--list", "--file"])
+            .arg(config),
+        16384,
+        60,
+        "git",
+    )?;
+    let text = std::str::from_utf8(&config_data)?;
+    let mut bare = false;
+    for entry in text.split_terminator('\0') {
+        let (k, v) = entry
+            .split_once('\n')
+            .context("INTEGRITY_ERROR: malformed Git cache configuration")?;
+        ensure!(
+            matches!(
+                (k, v),
+                ("core.repositoryformatversion", "0" | "1")
+                    | ("core.filemode", "true" | "false")
+                    | ("core.bare", "true")
+                    | ("extensions.objectformat", "sha1" | "sha256")
+            ),
+            "INTEGRITY_ERROR: unexpected Git cache configuration"
+        );
+        bare |= k == "core.bare";
+    }
+    ensure!(bare, "INTEGRITY_ERROR: cache is not a bare Git repository");
+    for entry in ["HEAD", "objects", "refs"] {
+        let path = cache.join(entry);
+        if let Ok(m) = fs::symlink_metadata(path) {
+            ensure!(
+                if entry == "HEAD" {
+                    m.is_file()
+                } else {
+                    m.is_dir()
+                },
+                "INTEGRITY_ERROR: unexpected Git cache layout"
+            );
+        }
+    }
+    for name in [
+        "commondir",
+        "objects/info/alternates",
+        "objects/info/http-alternates",
+    ] {
+        ensure!(
+            fs::symlink_metadata(cache.join(name))
+                .is_err_and(|e| e.kind() == io::ErrorKind::NotFound),
+            "INTEGRITY_ERROR: cache cannot depend on external object storage"
+        );
+    }
+    Ok(())
+}
+
 pub fn fetch(cache: &Path, s: &Source, branch: &str, secs: u64) -> Result<()> {
     ensure!(valid_ref(branch), "CATALOG_INVALID: invalid catalog branch");
     crate::private_dir(cache)?;
+    verify_bare_config(cache)?;
+    // file transport serves the explicitly selected local source through git-upload-pack.
+    // It ignores executable repository-local settings (including uploadpack.packObjectsHook),
+    // and GIT_NO_LAZY_FETCH prevents a partial source from invoking another transport.
     if !cache.join("HEAD").is_file() {
         let refs = as_text(command_bytes(
             git(Some(s), None).args([
@@ -632,7 +704,10 @@ pub fn download(
 }
 pub fn cache_dir(ctx: &crate::Context, uuid: &str) -> Result<PathBuf> {
     let uuid = uuid::Uuid::parse_str(uuid)?;
-    Ok(ctx.cache.join("git").join(uuid.to_string()))
+    let dir = ctx.cache.join("git").join(uuid.to_string());
+    super::cache_gc::check_chain(&ctx.cache, &dir)?;
+    verify_bare_config(&dir)?;
+    Ok(dir)
 }
 pub fn root_entry_exists(cache: &Path, commit: &str, name: &str) -> Result<bool> {
     Ok(!object_cmd(cache, ["ls-tree", "-z", commit, "--", name], 4096)?.is_empty())

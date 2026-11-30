@@ -183,5 +183,28 @@ platforms=["any-linux"]
         check_waiter(child,"test-a-2")
     cli("gc","--yes")
 
+    # An independent source with the same package names must be disambiguated
+    # for discovery. Local runs still resolve against active installations.
+    original_repo=repo
+    duplicate=root/"second-source"
+    subprocess.run(["git","clone","-q",repo,duplicate],env=env,check=True)
+    repo=duplicate
+    registry=repo/"registry.toml"
+    registry.write_text(registry.read_text().replace("bb00aa00-1234-4678-9123-123456789abc",
+                                                    "cc00aa00-1234-4678-9123-123456789abc"))
+    commit("independent registry identity")
+    cli("repo","add","other",str(repo),"--auth","local","--yes","--trust")
+    cli("install","test-b","--yes",expected="AMBIGUOUS_PACKAGE")
+    assert run("test-b")=="test-b-1"
+    cli("repo","rename","fixtures","lab","--yes")
+    assert run("lab/test-b")=="test-b-1"
+    cli("repo","disable","lab","--yes")
+    assert run("lab/test-b")=="test-b-1"
+    cli("update","lab/test-b","--yes",expected="REPOSITORY_DISABLED")
+    cli("repo","remove","lab","--yes")
+    assert run("lab/test-b")=="test-b-1"
+    cli("repo","add","restored",str(original_repo),"--auth","local","--yes","--trust")
+    assert run("restored/test-b")=="test-b-1"
+
 with tempfile.TemporaryDirectory(prefix="kern-branch-") as temp:
     run_test(Path(temp))

@@ -548,3 +548,38 @@ fn unpublished_release_does_not_permit_retargeting_a_previously_observed_tag() {
             .contains("IMMUTABLE_RELEASE_CHANGED")
     );
 }
+
+#[test]
+fn local_fetch_ignores_executable_config_in_source_repository() {
+    let temp = tempfile::tempdir().unwrap();
+    let ctx = context(temp.path());
+    let source = create_fixture(&temp.path().join("source"), REG_ID, "sha1");
+    // If honored, the benign failing command would prevent a successful transfer.
+    git(
+        &source,
+        &["config", "--local", "uploadpack.packObjectsHook", "false"],
+    );
+    add(&ctx, "test", &source).unwrap();
+    let c = resolve(&ctx, "test/a", &json!({})).unwrap();
+    assert_eq!(c.version, "1.0.0");
+}
+
+#[test]
+fn cached_queries_and_collection_reject_replaced_manager_ancestors() {
+    let temp = tempfile::tempdir().unwrap();
+    let ctx = context(temp.path());
+    crate::transactions::init(&ctx.db).unwrap();
+    let source = create_fixture(&temp.path().join("source"), REG_ID, "sha1");
+    add(&ctx, "test", &source).unwrap();
+    let copy = temp.path().join("moved");
+    fs::rename(&ctx.cache, &copy).unwrap();
+    std::os::unix::fs::symlink(&copy, &ctx.cache).unwrap();
+    assert!(
+        resolve(&ctx, "a", &json!({}))
+            .unwrap_err()
+            .to_string()
+            .contains("INTEGRITY_ERROR")
+    );
+    assert!(gc_cache(&ctx, false).is_err());
+    assert!(copy.join("git").join(REG_ID).is_dir());
+}

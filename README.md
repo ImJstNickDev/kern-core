@@ -57,7 +57,7 @@ kern --json list
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"system.capabilities"}' | kern api serve --stdio
 ```
 
-Kern ships a Rust library, a CLI and a newline-framed JSON-RPC server. Each opens the same SQLite database. The server listens on its own stdin and writes responses on stdout. See the [protocol](docs/protocol.md) for a transaction example.
+Kern ships a Rust library, a CLI and a newline-framed JSON-RPC server. Each opens the same SQLite database. Rust consumers can import `kern_core::native` for typed package queries, selectors, plans and approvals. Run `cargo doc --open` for a working example. The server listens on its own stdin and writes responses on stdout. See the [protocol](docs/protocol.md) for a transaction example.
 
 ## Publish a package
 
@@ -68,6 +68,6 @@ kern dev run packages/counter -- --help
 kern dev pack packages/counter --output counter.tar.gz
 ```
 
-The manifest names an executable inside the package. The directory is the unit of distribution and must contain the files it needs. To publish a Git release, tag a commit containing the payload, run `kern dev repo index packages/counter --tag counter/v0.1.0` and commit the updated index. The tag and the catalog update belong to separate commits.
+The [schemas](schemas) describe the registry, index and manifest fields. The manifest names an executable inside the package. The directory is the unit of distribution and must contain the files it needs. To publish a Git release, tag a commit containing the payload, run `kern dev repo index packages/counter --tag counter/v0.1.0` and commit the updated index. The tag and the catalog update belong to separate commits.
 
 Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked --all-targets` before submitting a change. The [design decisions](docs/design/decisions.md) record the clarifications to the [original specification](docs/design/specification.md).

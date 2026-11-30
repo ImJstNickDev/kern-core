@@ -227,6 +227,7 @@ fn artifact(
         "INTEGRITY_ERROR: artifact exceeds configured limit"
     );
     let dir = ctx.cache.join("artifacts");
+    cache_gc::check_chain(&ctx.cache, &dir)?;
     crate::private_dir(&dir)?;
     let stored = dir.join(format!("{}.tar.gz", a.sha256));
     if !stored.try_exists()? {

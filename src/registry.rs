@@ -367,6 +367,7 @@ pub fn plan(ctx: &Context, method: &str, p: &Value) -> Result<Value> {
     let mut result = p.clone();
     if method == "repositories.add" {
         let parent = ctx.cache.join("git");
+        cache_gc::check_chain(&ctx.cache, &parent)?;
         crate::private_dir(&parent)?;
         let tmp = cache_gc::temporary(&parent, "review")?;
         let r = proposed(ctx, tmp.path(), p)?;

@@ -12,6 +12,29 @@ const MARKER: &str = ".kern-cache-owner";
 fn owner(meta: &fs::Metadata) -> bool {
     meta.uid() == unsafe { libc::geteuid() } && meta.mode() & 0o077 == 0
 }
+pub(super) fn check_chain(root: &Path, target: &Path) -> Result<()> {
+    let suffix = target
+        .strip_prefix(root)
+        .context("INTEGRITY_ERROR: cache path escapes manager directory")?;
+    let mut path = root.to_owned();
+    for component in std::iter::once(None).chain(suffix.components().map(Some)) {
+        if let Some(component) = component {
+            let std::path::Component::Normal(name) = component else {
+                bail!("INTEGRITY_ERROR: invalid cache directory component")
+            };
+            path.push(name);
+        }
+        match fs::symlink_metadata(&path) {
+            Ok(m) => ensure!(
+                m.is_dir() && owner(&m),
+                "INTEGRITY_ERROR: unsafe cache ancestor"
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
+}
 fn marker_value(path: &Path, kind: &str) -> Result<String> {
     let meta = fs::symlink_metadata(path)?;
     ensure!(
@@ -124,6 +147,7 @@ fn children(path: &Path) -> Result<Vec<PathBuf>> {
     Ok(children)
 }
 pub fn gc_cache(ctx: &Context, dry: bool) -> Result<Vec<Value>> {
+    check_chain(&ctx.cache, &ctx.cache)?;
     let repos = all(ctx)?;
     let mut keep_git = HashSet::new();
     let mut keep_art = HashSet::new();
