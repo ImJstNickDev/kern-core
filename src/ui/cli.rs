@@ -379,10 +379,14 @@ fn show(method: &str, v: &Value, machine: bool, quiet: bool) {
                 for it in items {
                     let keys: &[&str] = match method {
                         "packages.search" => &["id", "description", "status"],
-                        "packages.list" => &["id", "version", "source_ref", "description"],
+                        "packages.list" => {
+                            &["id", "version", "source_ref", "publication", "description"]
+                        }
                         "repositories.list" => &["alias", "status", "auth", "url"],
                         "shims.list" => &["name", "command", "path"],
-                        "updates.list" | "packages.update" => &["id", "status", "version", "error"],
+                        "updates.list" | "packages.update" => {
+                            &["id", "status", "publication", "version", "reason", "error"]
+                        }
                         _ => &[],
                     };
                     if keys.is_empty() {

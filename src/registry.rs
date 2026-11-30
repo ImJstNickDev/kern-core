@@ -535,9 +535,10 @@ fn package(ctx: &Context, id: &str) -> Result<(Repository, Index)> {
 pub(crate) fn page(items: Vec<Value>, p: &Value) -> Result<Value> {
     let skip = match &p["cursor"] {
         Value::Null => 0,
-        Value::String(s) if !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()) => s
-            .parse::<usize>()
-            .context("INVALID_PARAMS: invalid cursor")?,
+        Value::String(s) if !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()) => {
+            // Every character is a digit. Overflow is past the end of any in-memory page.
+            s.parse::<usize>().unwrap_or(usize::MAX)
+        }
         _ => bail!("INVALID_PARAMS: invalid cursor"),
     };
     let limit = match &p["limit"] {

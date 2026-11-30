@@ -104,7 +104,11 @@ fn preview(page: usize, row: &serde_json::Value) -> String {
             lines.push(info(&row["error"]));
         }
         for item in row["result"]["items"].as_array().into_iter().flatten() {
-            lines.push(columns(item, &["id", "status", "reason"]));
+            let mut outcome = columns(item, &["id", "alias", "status", "reason"]);
+            if item["status"].is_null() && !item["error"].is_null() {
+                outcome.push_str("  ·  failed");
+            }
+            lines.push(outcome);
             if !item["error"].is_null() {
                 lines.push(info(&item["error"]));
             }
@@ -135,6 +139,14 @@ fn preview(page: usize, row: &serde_json::Value) -> String {
             if let Some(value) = row[key].as_str().filter(|s| !s.is_empty()) {
                 lines.push(format!("{label}  {}", super::super::safe(value)));
             }
+        }
+        if let Some(releases) = row["known_releases"].as_array().filter(|v| !v.is_empty()) {
+            let versions = releases
+                .iter()
+                .map(|r| inline(&r["version"]))
+                .collect::<Vec<_>>()
+                .join(", ");
+            lines.push(format!("Known releases  {versions}"));
         }
         if !row["source"]["error"].is_null() {
             lines.push(info(&row["source"]["error"]));
@@ -455,6 +467,20 @@ pub(super) fn draw(f: &mut Frame, a: &App) {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn refresh_activity_identifies_each_source_and_the_failure() {
+        let row = json!({"action":"repositories.refresh","status":"partial","result":{"items":[
+            {"alias":"available-source","status":"ready"},
+            {"alias":"missing-source","error":{"code":"NETWORK_ERROR","message":"Refresh failed"}}
+        ]}});
+        let text = preview(5, &row);
+        assert!(
+            text.contains("available-source  ·  ready")
+                && text.contains("missing-source  ·  failed"),
+            "{text}"
+        );
+    }
+
     #[test]
     fn dashboard_and_activity_explain_who_failed_and_when() {
         let dashboard = preview(

@@ -403,6 +403,25 @@
         {"$ref": "#/$defs/repository"},
         {
           "type": "object",
+          "properties": {
+            "key": {"type": "string"},
+            "revision": {"type": "string"},
+            "policy": {
+              "type": "object",
+              "properties": {
+                "kind": {"type": "string"},
+                "selector": {"type": "string"},
+                "distribution": {"enum": ["local", "git", "artifact"]},
+                "prerelease": {"type": "boolean"}
+              },
+              "required": ["kind", "selector", "distribution", "prerelease"]
+            },
+            "pinned": {"type": "boolean"}
+          },
+          "required": ["key", "revision", "policy", "pinned"]
+        },
+        {
+          "type": "object",
           "properties": {"id": {"type": "string"}, "pinned": {"type": "boolean"}},
           "required": ["id", "pinned"]
         },

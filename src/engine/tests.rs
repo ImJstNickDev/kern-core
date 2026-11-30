@@ -354,3 +354,38 @@ fn purge_refusal_has_its_own_code_and_preserves_installation() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn recovered_activation_receipt_is_a_valid_wire_result() -> Result<()> {
+    let area = TempDir::new()?;
+    let ctx = context(&area)?;
+    for dir in [&ctx.data, &ctx.config, &ctx.cache, &ctx.state] {
+        crate::private_dir(dir)?;
+    }
+    let op_id = Uuid::new_v4().to_string();
+    let plan = ctx.plan(
+        "dev.install",
+        &json!({"path":fixture(area.path(),"hello")?}),
+    )?;
+    ctx.db.execute(
+        "INSERT INTO operations(id,plan,status,owner) VALUES(?,?,'applying','0/never')",
+        params![op_id, plan["plan_id"].as_str()],
+    )?;
+    ctx.db
+        .execute_batch("CREATE TEMP TABLE current_operation(id TEXT)")?;
+    ctx.db
+        .execute("INSERT INTO current_operation(id) VALUES(?)", [&op_id])?;
+    install_dev(&ctx, &area.path().join("fixture"))?;
+    ctx.recover_operations()?;
+    let operation = ctx.query("operations.status", &json!({"operation_id":op_id}))?;
+    assert_eq!(operation["status"], "succeeded");
+    assert!(operation["result"]["key"].is_string());
+    let contract: Value =
+        serde_json::from_str(include_str!("../../schemas/kapi-v1.response.schema.json"))?;
+    let validator = jsonschema::validator_for(
+        &json!({"$defs":contract["$defs"],"$ref":"#/$defs/transactions.status"}),
+    )
+    .unwrap();
+    assert!(validator.is_valid(&operation), "{operation}");
+    Ok(())
+}

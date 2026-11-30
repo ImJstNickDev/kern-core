@@ -273,10 +273,14 @@ class Terminal:
 
     def close(self):
         try:
-            self.key("\x1b")
-            time.sleep(0.06)
-            self.key("q")
-            assert self.process.wait(3) == 0
+            self.key("\x03")
+            # A terminal frame can exceed the PTY buffer. Keep consuming stdout
+            # while the TUI handles the exit key and restores the terminal.
+            until = time.monotonic() + 4
+            while self.process.poll() is None and time.monotonic() < until:
+                if select.select([self.master], [], [], 0.05)[0]:
+                    os.read(self.master, 65536)
+            assert self.process.poll() == 0
             assert termios.tcgetattr(self.slave) == self.before
         finally:
             if self.process.poll() is None:
@@ -330,7 +334,7 @@ class TUI:
             elif action in ("packages.install", "packages.track"):
                 t.wait("Latest release")
                 # The fixture has one distribution, stable releases in descending order, main last.
-                choice = 99 if "branch" in params else 2 if "version" in params else 0
+                choice = 3 if "branch" in params else 2 if "version" in params else 0
                 t.key("j" * choice)
                 if params.get("offline"):
                     t.key("o")
@@ -363,6 +367,7 @@ class TUI:
             t.wait("Run default command")
             t.key("j\r")
             t.wait(marker)
+            t.wait("exited with 0")
 
     def page_results(self):
         for i in range(26):
@@ -381,6 +386,23 @@ class TUI:
             t.wait("zpage-25")
             t.key("[")
             t.wait("local/hello")
+
+    def publication(self, expected):
+        with self.screen() as t:
+            t.key("3")
+            t.wait("local/hello")
+            t.wait("Publication " + expected)
+            t.wait("Known releases")
+            t.wait("1.0.0")
+
+    def failed_batch(self):
+        with self.screen() as t:
+            t.key("6")
+            t.wait("packages.update")
+            t.wait("Duration")
+            t.wait("local/hello")
+            t.wait("failed")
+            t.wait("NETWORK_ERROR")
 
     def dependency_warning(self):
         (self.f.base / "bin" / "hello-dependency").unlink()
@@ -464,6 +486,24 @@ def lifecycle(base, kind):
         change("packages.unpin")
         change("packages.track", release=True)
         client.run("HELLO-1.0.0")
+        if kind == "tui":
+            client.publication("published")
+            record = f.index.read_text()
+            f.index.unlink()
+            f.commit("Withdraw the installed hello package")
+            change("repositories.refresh", alias="local")
+            client.publication("unpublished")
+            assert "unpublished" in f.cli("list").stdout.decode()
+            client.run("HELLO-1.0.0")
+            f.index.write_text(record)
+            f.commit("Restore hello to the catalog")
+            change("repositories.refresh", alias="local")
+            client.publication("published")
+            f.repo.rename(moved)
+            result = f.cli("update", "--all", "--yes", check=False)
+            assert result.returncode == 7, result
+            client.failed_batch()
+            moved.rename(f.repo)
         f.release("1.1.0")
         change("packages.update")
         client.run("HELLO-1.1.0")
