@@ -20,7 +20,16 @@ jobs:
           useradd --create-home builder
           install -o builder -g builder -m 644 packaging/arch/PKGBUILD /home/builder/PKGBUILD
           cd /home/builder
-          runuser -u builder -- makepkg --noconfirm
+          version=$(bash -c 'source PKGBUILD && echo "$pkgver"')
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            # Test the proposed source before the release tag exists on the remote.
+            git -c safe.directory="$GITHUB_WORKSPACE" clone --bare --no-local "$GITHUB_WORKSPACE" kern-core
+            git --git-dir=kern-core update-ref "refs/tags/v$version" "$GITHUB_SHA"
+            chown -R builder:builder kern-core
+            runuser -u builder -- makepkg --holdver --noconfirm
+          else
+            runuser -u builder -- makepkg --noconfirm
+          fi
           package=$(find /home/builder -maxdepth 1 -name 'kern-core-[0-9]*-x86_64.pkg.tar.*' -print -quit)
           test -n "$package"
           bsdtar -tf "$package" | sort > contents
@@ -28,4 +37,4 @@ jobs:
             grep -Fx "$file" contents
           done
           bsdtar -xf "$package" usr/bin/kern
-          ./usr/bin/kern --version
+          test "$(./usr/bin/kern --version)" = "kern $version"
