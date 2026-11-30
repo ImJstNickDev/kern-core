@@ -1,0 +1,40 @@
+pkgname=kern-core
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='Install and run independent utilities from Git repositories'
+arch=('x86_64')
+url='https://github.com/ImJstNickDev/kern-core'
+license=('MIT')
+depends=('git' 'gcc-libs' 'glibc')
+makedepends=('cargo' 'python')
+checkdepends=('bash')
+optdepends=('github-cli: private GitHub repositories and release assets' 'openssh: SSH repositories')
+source=("git+${url}.git#tag=v${pkgver}")
+sha256sums=('SKIP')
+
+build() {
+    cd "$srcdir/kern-core"
+    cargo build --release --locked
+    python packaging/third_party_notices.py --target x86_64-unknown-linux-gnu --output target/THIRD-PARTY-NOTICES.txt
+}
+
+check() {
+    cd "$srcdir/kern-core"
+    cargo test --release --locked
+}
+
+package() {
+    cd "$srcdir/kern-core"
+    install -Dm755 target/release/kern "$pkgdir/usr/bin/kern"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 target/THIRD-PARTY-NOTICES.txt "$pkgdir/usr/share/licenses/$pkgname/THIRD-PARTY-NOTICES.txt"
+    for shell in bash zsh fish; do
+        case $shell in
+            bash) file=usr/share/bash-completion/completions/kern ;;
+            zsh) file=usr/share/zsh/site-functions/_kern ;;
+            fish) file=usr/share/fish/vendor_completions.d/kern.fish ;;
+        esac
+        install -d "$(dirname "$pkgdir/$file")"
+        target/release/kern completion "$shell" > "$pkgdir/$file"
+    done
+}

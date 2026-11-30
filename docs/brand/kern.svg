@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" role="img" aria-labelledby="title">
+  <title id="title">Kern</title>
+  <rect width="96" height="96" rx="15" fill="#102827"/>
+  <path fill="#82d9c1" d="M20 20h13v24l26-24h17L44 49l32 27H57L33 55v21H20z"/>
+  <path fill="#f0b564" d="M66 43h11v11H66z"/>
+</svg>
