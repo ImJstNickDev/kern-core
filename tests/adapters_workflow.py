@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import signal
 import struct
 import subprocess
 import sys
@@ -74,7 +75,10 @@ def workflow(base, binary):
             fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 38, 124, 0, 0))
             original = termios.tcgetattr(slave)
             proc = subprocess.Popen([binary, "tui"], env=env, stdin=slave, stdout=slave, stderr=slave)
+            width = 124
             def wait_text(token):
+                nonlocal width
+                redraw_at = time.monotonic() + 0.4
                 buf = b""
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:
@@ -84,6 +88,13 @@ def workflow(base, binary):
                             return
                     if proc.poll() is not None:
                         break
+                    if time.monotonic() >= redraw_at:
+                        # Ratatui can leave unchanged characters in place. Request
+                        # a full frame before deciding that a label is absent.
+                        width = 249 - width
+                        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 38, width, 0, 0))
+                        proc.send_signal(signal.SIGWINCH)
+                        redraw_at = time.monotonic() + 0.4
                 raise AssertionError((token, buf[-1800:]))
             try:
                 wait_text(b"Dashboard")
