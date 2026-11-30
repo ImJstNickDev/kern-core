@@ -22,8 +22,16 @@ fn root_fd(path: &Path) -> Result<OwnedFd> {
         Mode::empty(),
     )?)
 }
-fn parent_fd(root: &Path, name: &str, create: bool) -> Result<OwnedFd> {
-    let mut dir = root_fd(root)?;
+fn entry_error(e: Errno) -> anyhow::Error {
+    match e {
+        Errno::NOTDIR | Errno::LOOP | Errno::EXIST => {
+            anyhow::anyhow!("INTEGRITY_ERROR: conflicting payload path")
+        }
+        _ => e.into(),
+    }
+}
+fn parent_fd(root: &OwnedFd, name: &str, create: bool) -> Result<OwnedFd> {
+    let mut dir = root.try_clone()?;
     for part in name.split('/').take(name.split('/').count() - 1) {
         if create {
             match mkdirat(&dir, part, Mode::RWXU) {
@@ -36,13 +44,14 @@ fn parent_fd(root: &Path, name: &str, create: bool) -> Result<OwnedFd> {
             part,
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
-        )?;
+        )
+        .map_err(entry_error)?;
     }
     Ok(dir)
 }
 fn open_source(root: &Path, name: &str) -> Result<(File, bool)> {
     let f = File::from(openat(
-        parent_fd(root, name, false)?,
+        parent_fd(&root_fd(root)?, name, false)?,
         name.rsplit('/').next().unwrap(),
         OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::NOFOLLOW,
         Mode::empty(),
@@ -54,10 +63,16 @@ fn open_source(root: &Path, name: &str) -> Result<(File, bool)> {
     );
     Ok((f, m.mode() & 0o111 != 0))
 }
-fn create_entry(root: &Path, name: &str, dir: bool, exec: bool) -> Result<Option<File>> {
-    let parent = parent_fd(root, name, true)?;
-    let leaf = name.rsplit('/').next().unwrap();
-    if dir {
+pub(crate) struct StagingRoot(OwnedFd);
+
+impl StagingRoot {
+    pub(crate) fn open(root: &Path) -> Result<Self> {
+        Ok(Self(root_fd(root)?))
+    }
+
+    fn directory(&self, name: &str) -> Result<()> {
+        let parent = parent_fd(&self.0, name, true)?;
+        let leaf = name.rsplit('/').next().unwrap();
         match mkdirat(&parent, leaf, Mode::RWXU) {
             Err(Errno::EXIST) | Ok(()) => {}
             Err(e) => return Err(e.into()),
@@ -67,22 +82,26 @@ fn create_entry(root: &Path, name: &str, dir: bool, exec: bool) -> Result<Option
             leaf,
             OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
-        )?;
-        return Ok(None);
+        )
+        .map_err(entry_error)?;
+        Ok(())
     }
-    Ok(Some(
-        openat(
-            &parent,
-            leaf,
+
+    pub(crate) fn file(&self, name: &str, executable: bool) -> Result<File> {
+        crate::registry::safe_path(name)?;
+        Ok(openat(
+            parent_fd(&self.0, name, true)?,
+            name.rsplit('/').next().unwrap(),
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            if exec {
+            if executable {
                 Mode::RWXU
             } else {
                 Mode::RUSR | Mode::WUSR
             },
-        )?
-        .into(),
-    ))
+        )
+        .map_err(entry_error)?
+        .into())
+    }
 }
 
 fn files(root: &Path, max_bytes: u64, max_files: usize) -> Result<Vec<String>> {
@@ -149,9 +168,10 @@ pub fn digest(root: &Path) -> Result<String> {
 }
 
 pub fn copy(src: &Path, dst: &Path) -> Result<()> {
+    let stage = StagingRoot::open(dst)?;
     for name in files(src, u64::MAX, usize::MAX)? {
         let (mut f, exec) = open_source(src, &name)?;
-        let mut out = create_entry(dst, &name, false, exec)?.unwrap();
+        let mut out = stage.file(&name, exec)?;
         io::copy(&mut f, &mut out)?;
         out.sync_all()?;
     }
@@ -159,6 +179,63 @@ pub fn copy(src: &Path, dst: &Path) -> Result<()> {
 }
 
 pub fn pack(root: &Path, out: &Path) -> Result<()> {
+    write_archive(root, out, u64::MAX, usize::MAX, u64::MAX)?.persist_noclobber(out)?;
+    Ok(())
+}
+
+pub(crate) fn pack_validated(
+    root: &Path,
+    out: &Path,
+    limits: crate::registry::Limits,
+) -> Result<serde_json::Value> {
+    let tmp = write_archive(
+        root,
+        out,
+        limits.payload_bytes,
+        limits.files,
+        limits.artifact_bytes,
+    )?;
+    // Read back the exact bytes that will be published, including the final manifest.
+    let stage = tempfile::tempdir()?;
+    unpack(tmp.path(), stage.path(), limits.payload_bytes, limits.files)?;
+    crate::registry::validate_payload(stage.path())?;
+    let payload_digest = digest(stage.path())?;
+    let mut sha = Sha256::new();
+    let size = io::copy(&mut tmp.reopen()?, &mut sha)?;
+    tmp.persist_noclobber(out)?;
+    Ok(
+        serde_json::json!({"path":out,"size":size,"sha256":hex::encode(sha.finalize()),"payload_sha256_v1":payload_digest}),
+    )
+}
+
+struct LimitedOutput<'a> {
+    file: &'a mut File,
+    remaining: u64,
+}
+
+impl Write for LimitedOutput<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.len() as u64 > self.remaining {
+            return Err(io::Error::other(
+                "INTEGRITY_ERROR: artifact exceeds configured limit",
+            ));
+        }
+        let written = self.file.write(buf)?;
+        self.remaining -= written as u64;
+        Ok(written)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+fn write_archive(
+    root: &Path,
+    out: &Path,
+    max_bytes: u64,
+    max_files: usize,
+    max_archive: u64,
+) -> Result<tempfile::NamedTempFile> {
     let root = root.canonicalize()?;
     let parent = out
         .parent()
@@ -170,8 +247,12 @@ pub fn pack(root: &Path, out: &Path) -> Result<()> {
         "INTEGRITY_ERROR: output must be outside the package"
     );
     let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
-    let mut ar = Builder::new(GzEncoder::new(tmp.as_file_mut(), Compression::default()));
-    for name in files(&root, u64::MAX, usize::MAX)? {
+    let sink = LimitedOutput {
+        file: tmp.as_file_mut(),
+        remaining: max_archive,
+    };
+    let mut ar = Builder::new(GzEncoder::new(sink, Compression::default()));
+    for name in files(&root, max_bytes, max_files)? {
         let (mut f, exec) = open_source(&root, &name)?;
         let mut h = Header::new_gnu();
         h.set_size(f.metadata()?.len());
@@ -182,15 +263,24 @@ pub fn pack(root: &Path, out: &Path) -> Result<()> {
     }
     ar.into_inner()?.finish()?.flush()?;
     tmp.as_file().sync_all()?;
-    tmp.persist_noclobber(out)?;
-    Ok(())
+    Ok(tmp)
 }
 
 pub fn unpack(archive: &Path, dst: &Path, max_bytes: u64, max_files: usize) -> Result<()> {
+    unpack_file(File::open(archive)?, dst, max_bytes, max_files)
+}
+
+pub(crate) fn unpack_file(
+    archive: File,
+    dst: &Path,
+    max_bytes: u64,
+    max_files: usize,
+) -> Result<()> {
+    let stage = StagingRoot::open(dst)?;
     let mut seen = HashSet::new();
     let mut total = 0u64;
     let mut ar = Archive::new(
-        GzDecoder::new(File::open(archive)?).take(
+        GzDecoder::new(archive).take(
             max_bytes
                 .saturating_add((max_files as u64).saturating_mul(8192))
                 .saturating_add(1024),
@@ -220,7 +310,10 @@ pub fn unpack(archive: &Path, dst: &Path, max_bytes: u64, max_files: usize) -> R
             .checked_add(e.size())
             .context("INTEGRITY_ERROR: size overflow")?;
         ensure!(total <= max_bytes, "INTEGRITY_ERROR: extracted size limit");
-        if let Some(mut out) = create_entry(dst, name, is_dir, mode & 0o111 != 0)? {
+        if is_dir {
+            stage.directory(name)?;
+        } else {
+            let mut out = stage.file(name, mode & 0o111 != 0)?;
             let expected = e.size();
             ensure!(
                 io::copy(&mut e, &mut out)? == expected,

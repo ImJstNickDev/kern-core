@@ -72,6 +72,12 @@ kern dev pack packages/counter --output counter.tar.gz
 
 The [schemas](schemas) describe the registry, index and manifest fields. The manifest names an executable inside the package. The directory is the unit of distribution and must contain the files it needs. To publish a Git release, tag a commit containing the payload, run `kern dev repo index packages/counter --tag counter/v0.1.0` and commit the updated index. The tag and the catalog update belong to separate commits.
 
+Both indexing and registry validation inspect the payload at its exact Git tag, including executable modes. Repeating an index operation verifies the recorded release and preserves its entry. For an asset-only release, the tag establishes provenance and the archive supplies the runnable payload. `kern dev repo validate . --asset-dir ./dist` verifies local archives named in the catalog and also recognizes verified-size, content-addressed copies in the Kern cache. The report lists each checked and unchecked asset by package, tag, platform, name and SHA-256. A registry export without Git metadata also lists unchecked tags. These publisher commands work offline.
+
+`kern dev pack` returns the compressed archive's `sha256` and byte `size`, plus `payload_sha256_v1` for the unpacked file paths, executable bits and contents. The installer records that payload digest and `kern doctor` verifies it. Packing and installing use the same configured compressed size, extracted size and file count limits.
+
+`compatibility.kern` follows Cargo-style version requirements. Use commas for conjunctions, for example `>=0.1.0, <2.0.0`. Accepted forms include exact and comparison operators (`=, >, >=, <, <=`), caret (`^0.2.1`), tilde (`~1.2`) and wildcards (`1.*` or `*`). A bare `1.2.3` means `^1.2.3`. Whitespace-only conjunctions, `||` alternatives and hyphen ranges are rejected. A prerelease build of Kern matches only when a comparator names a prerelease with the same major, minor and patch. For example, `>=1.0.0-rc.1, <2` accepts `1.0.0-rc.2` and rejects `1.1.0-rc.2`. [Version requirement syntax](https://docs.rs/semver/1.0.28/semver/struct.VersionReq.html)
+
 Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked --all-targets` before submitting a change. The [design decisions](docs/design/decisions.md) record the clarifications to the [original specification](docs/design/specification.md).
 
 The [implementation audit](docs/implementation-audit.md) lists the 33 acceptance scenarios, the results on Linux x86_64 and the open defects.

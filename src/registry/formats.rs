@@ -409,7 +409,12 @@ pub(crate) fn matches_host(kern: &str, api: u32) -> bool {
             r.matches(&Version::parse(env!("CARGO_PKG_VERSION")).expect("package version"))
         })
 }
-pub fn check_release_manifest(r: &Release, name: &str, m: &Manifest) -> Result<()> {
+pub fn check_release_manifest(
+    r: &Release,
+    name: &str,
+    m: &Manifest,
+    artifact: Option<&Artifact>,
+) -> Result<()> {
     let c = &m.compatibility;
     let actual: BTreeSet<String> = c
         .architectures
@@ -423,12 +428,21 @@ pub fn check_release_manifest(r: &Release, name: &str, m: &Manifest) -> Result<(
             }
         })
         .collect();
+    let platforms_match = if let Some(asset) = artifact {
+        actual.contains(&asset.platform) || actual.contains("any-linux")
+    } else {
+        actual.iter().all(|p| r.platforms.contains(p))
+            && !actual.is_empty()
+            && r.platforms
+                .iter()
+                .all(|p| actual.contains(p) || r.artifacts.iter().any(|a| a.platform == *p))
+    };
     ensure!(
         m.package.name == name
             && m.package.version == r.version
             && requirement(&c.kern)? == requirement(&r.kern)?
             && c.runtime_api == r.runtime_api
-            && actual == r.platforms.iter().cloned().collect(),
+            && platforms_match,
         "INTEGRITY_ERROR: catalog compatibility or identity differs from package manifest"
     );
     Ok(())
@@ -480,4 +494,35 @@ pub fn validate_payload(root: &Path) -> Result<Manifest> {
         );
     }
     Ok(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn manifest_compatibility_ranges_and_prereleases() {
+        for (range, candidate, matches) in [
+            (">=1.2.0, <2", "1.3.0", true),
+            ("1.2.3", "1.9.0", true),
+            ("^0.2.1", "0.3.0", false),
+            ("~1.2", "1.3.0", false),
+            ("1.*", "1.9.3", true),
+            ("=1.2.3", "1.2.4", false),
+            ("*", "1.0.0-rc.2", false),
+            (">=1.0.0-rc.1, <2", "1.0.0-rc.2", true),
+            (">=1.0.0-rc.1, <2", "1.1.0-rc.2", false),
+        ] {
+            assert_eq!(
+                requirement(range)
+                    .unwrap()
+                    .matches(&Version::parse(candidate).unwrap()),
+                matches,
+                "{range} / {candidate}"
+            );
+        }
+        for range in [">=1 <2", "1 || 2", "1.0.0 - 2.0.0"] {
+            assert!(requirement(range).is_err(), "{range}");
+        }
+    }
 }
