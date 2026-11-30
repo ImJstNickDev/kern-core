@@ -80,4 +80,4 @@ Both indexing and registry validation inspect the payload at its exact Git tag, 
 
 Run `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo test --locked --all-targets` before submitting a change. The [design decisions](docs/design/decisions.md) record the clarifications to the [original specification](docs/design/specification.md).
 
-The [implementation audit](docs/implementation-audit.md) lists the 33 acceptance scenarios, the results on Linux x86_64 and the open defects.
+The [implementation audit](docs/implementation-audit.md) lists the 33 acceptance scenarios, their test evidence on Linux x86_64 and the limits of the live checks.
