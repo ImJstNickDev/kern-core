@@ -121,6 +121,12 @@ class Fixture:
                 "branches = []", 'branches = ["main"]\ndefault_branch = "main"'
             )
         )
+        catalog = (
+            self.index.read_text()
+            .replace('category = ""', 'category = "examples"')
+            .replace("tags = []", 'tags = ["greetings"]')
+        )
+        self.index.write_text(catalog)
         return self.commit("Index " + version)
 
 
@@ -345,6 +351,8 @@ class TUI:
                 t.wait("Update options")
                 if params.get("allow_rewind"):
                     t.key("w")
+                if params.get("allow_yanked"):
+                    t.key("y")
                 t.key("\r")
             elif action == "shims.expose":
                 t.wait("Launcher name")
@@ -459,6 +467,10 @@ def lifecycle(base, kind):
         if kind == "tui":
             client.warnings()
         change("packages.install", version="1.0.0", offline=True)
+        filtered = f.json(
+            "list", "--repo", "local", "--tag", "greetings", "--category", "examples"
+        )
+        assert [row["id"] for row in filtered["items"]] == ["local/hello"], filtered
         client.run("HELLO-1.0.0")
         if kind == "tui":
             client.document()
@@ -551,6 +563,7 @@ def lifecycle(base, kind):
         f.commit("Yank releases")
         change("repositories.refresh", alias="local")
         change("packages.install", version="1.1.0", allow_yanked=True)
+        change("packages.update", allow_yanked=True)
         client.run("HELLO-1.1.0")
         if kind == "tui":
             client.page_results()

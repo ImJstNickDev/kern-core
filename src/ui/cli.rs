@@ -215,6 +215,7 @@ pub(super) fn command() -> Command {
                 .arg(Arg::new("id").required_unless_present("all"))
                 .arg(flag("all").conflicts_with("id"))
                 .arg(flag("allow-rewind"))
+                .arg(flag("allow-yanked"))
                 .arg(flag("offline")),
         ))
         .subcommand(

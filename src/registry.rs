@@ -167,7 +167,9 @@ pub(crate) fn bound_catalog(ctx: &Context, uuid: &str, name: &str, branch: &str)
     let releases = index.map_or(&[][..], |i| i.releases.as_slice());
     let mut source = repo.info();
     source["observed_head"] = json!(repo.snapshot.refs.get(&format!("heads/{branch}")));
-    Ok(json!({"publication":publication,"source":source,"releases":releases}))
+    Ok(
+        json!({"publication":publication,"source":source,"releases":releases,"metadata":index.map(|i| &i.package)}),
+    )
 }
 /// Retain the last accepted metadata for versions withdrawn from the current catalog.
 pub(crate) fn known_releases(ctx: &Context, uuid: &str, name: &str) -> Result<Vec<Release>> {

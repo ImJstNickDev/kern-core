@@ -6,7 +6,7 @@ The Draft 2020-12 schemas describe single frames and batches. The response has t
 
 | Transport property | Contract |
 |---|---|
-| Input frame | Up to 1,048,576 bytes before the newline. An oversized frame is discarded; the next frame is read normally. |
+| Input frame | Up to 1,048,576 bytes before the newline. The server discards an oversized frame and continues with the next one. |
 | Batch | 1–64 requests or notifications in an array. Dispatch is sequential. Notifications omit the ID and produce no individual response. An all-notification batch produces no output. |
 | Parameters | Named JSON objects. Unknown methods and unsupported parameters return protocol errors. Manager-owned preview fields cannot be submitted as transaction parameters. |
 | Operation workers | Up to eight pending asynchronous applies per server. A full worker pool returns `BUSY`. |
@@ -25,9 +25,9 @@ The Draft 2020-12 schemas describe single frames and batches. The response has t
 | `operations.list` | Recent operations, newest first. Use an operation ID to poll an individual operation. |
 | `config.get` | Public settings and resolved paths. |
 
-Paged methods return `items` and `next_cursor`. This includes the search, list, versions and history methods above. The default limit is 100; explicit limits are integers from 1 through 1,000. The cursor is a decimal offset encoded as a string. Omit it on the first request. Repeat the same query and filters with each returned cursor until it is null. A final page can contain fewer items than requested. An offset past the last match returns an empty final page. These are live views. Restart the query after concurrent changes when a consistent traversal matters.
+Paged methods return `items` and `next_cursor`. This includes the search, list, versions and history methods above. The default limit is 100. An explicit limit can be any integer from 1 through 1,000. The cursor is a decimal offset encoded as a string. Omit it on the first request. Repeat the same query and filters with each returned cursor until it is null. A final page can contain fewer items than requested. An offset past the last match returns an empty final page. These are live views. Restart the query after concurrent changes when a consistent traversal matters.
 
-Catalog searches match case-insensitive substrings in the package name, description, category, repository alias or tags. The `repo`, `tag` and `category` filters use exact matches and combine before pagination. Installed records use the active manifest for their tags and category, including when a source is unavailable. The CLI accepts `--limit` and `--cursor` on its list commands. In TUI lists, use `]` for the next page and `[` for the previous page.
+Catalog searches match case-insensitive substrings in the package name, description, category, repository alias or tags. The `repo`, `tag` and `category` filters use exact matches and combine before pagination. Installed records use the last accepted catalog metadata when the entry exists. Development and withdrawn packages use their active manifest for description, tags and category. The CLI accepts `--limit` and `--cursor` on its list commands. In TUI lists, use `]` for the next page and `[` for the previous page.
 
 ## Transactions
 
@@ -52,7 +52,7 @@ An accepted apply returns an operation ID and running status. Poll `transactions
 | `allow_yanked` | Select a specifically requested yanked release | `YANKED` |
 | `confirm_purge` | Remove the package's retained user data | `PURGE_CONFIRMATION_REQUIRED` |
 
-For a stale source, `offline:true` on an install, tracking change or update requests cached resolution. Artifact activation requires the verified asset to be cached. The TUI exposes offline mode with `o` in the tracking and update dialogs and branch rewind with `w` when applicable. It asks for every required approval before the final apply.
+For a stale source, `offline:true` on an install, tracking change or update requests cached resolution. Artifact activation requires the verified asset to be cached. The TUI exposes offline mode with `o` in the tracking and update dialogs and branch rewind with `w` when applicable. Use `y` in the update options to request a fixed yanked release, equivalent to `kern update --allow-yanked`. The confirmation dialog asks for every required approval before the final apply.
 
 ## Runtime and errors
 

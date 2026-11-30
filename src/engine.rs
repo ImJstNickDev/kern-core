@@ -311,6 +311,13 @@ fn snapshot_info(ctx: &Context, i: &Installed) -> Result<Value> {
     v["last_observed_commit"] = json!(observed(ctx, &a.key(), &a.policy.selector)?);
     v["last_observation"] = latest_check(ctx, a)?;
     let cached = catalog(ctx, a)?;
+    let metadata = cached
+        .get("metadata")
+        .filter(|meta| meta.is_object())
+        .unwrap_or(&a.manifest["package"]);
+    for key in ["description", "category", "tags"] {
+        v[key] = metadata[key].clone();
+    }
     v["known_releases"] = json!(registry::known_releases(ctx, &a.uuid, &a.name)?);
     for attr in ["publication", "source", "releases"] {
         v[attr] = cached[attr].clone();
@@ -867,7 +874,7 @@ pub fn call(ctx: &Context, method: &str, p: &Value) -> Result<Value> {
                     .as_str()
                     .is_none_or(|r| i.active.alias(ctx).ok().as_deref() == Some(r))
                 {
-                    let metadata = &i.active.manifest["package"];
+                    let metadata = snapshot_info(ctx, &i)?;
                     if p["category"]
                         .as_str()
                         .is_none_or(|c| metadata["category"] == c)
@@ -877,7 +884,7 @@ pub fn call(ctx: &Context, method: &str, p: &Value) -> Result<Value> {
                                 .is_some_and(|tags| tags.iter().any(|tag| tag == t))
                         })
                     {
-                        items.push(snapshot_info(ctx, &i)?);
+                        items.push(metadata);
                     }
                 }
             }

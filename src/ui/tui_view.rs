@@ -357,7 +357,11 @@ pub(super) fn draw(f: &mut Frame, a: &App) {
             let frame = frame_box(title, true);
             let area = frame.inner(modal);
             f.render_widget(frame, modal);
-            let rows = Layout::vertical([Constraint::Min(1), Constraint::Length(3)]).split(area);
+            let rows = Layout::vertical([
+                Constraint::Min(1),
+                Constraint::Length(if method == "packages.update" { 4 } else { 3 }),
+            ])
+            .split(area);
             let list = List::new(choices.iter().map(|(s, _)| ListItem::new(s.as_str())))
                 .highlight_style(strong().add_modifier(Modifier::REVERSED))
                 .highlight_symbol("› ");
@@ -375,6 +379,12 @@ pub(super) fn draw(f: &mut Frame, a: &App) {
                 keys.push(format!(
                     "w   {} Request branch rewind approval",
                     check(options.rewind)
+                ));
+            }
+            if method == "packages.update" {
+                keys.push(format!(
+                    "y   {} Request approval for fixed yanked releases",
+                    check(options.yanked)
                 ));
             }
             keys.push("Enter Review plan · Esc Cancel".into());

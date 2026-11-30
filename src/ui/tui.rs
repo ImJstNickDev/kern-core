@@ -146,6 +146,7 @@ impl Field {
 struct PlanOptions {
     offline: bool,
     rewind: bool,
+    yanked: bool,
 }
 impl PlanOptions {
     fn supports_rewind(method: &str, target: &Value) -> bool {
@@ -155,6 +156,9 @@ impl PlanOptions {
         let mut p = target.clone();
         if self.offline {
             p["offline"] = json!(true);
+        }
+        if self.yanked && method == "packages.update" {
+            p["allow_yanked"] = json!(true);
         }
         if self.rewind && Self::supports_rewind(method, target) {
             p["allow_rewind"] = json!(true);
@@ -984,6 +988,9 @@ impl App {
                 if k.code == KeyCode::Char('o') {
                     options.offline = !options.offline;
                 }
+                if k.code == KeyCode::Char('y') && method == "packages.update" {
+                    options.yanked = !options.yanked;
+                }
                 if k.code == KeyCode::Char('w')
                     && PlanOptions::supports_rewind(method, &choices[*at].1)
                 {
@@ -1159,6 +1166,7 @@ mod tests {
         let options = PlanOptions {
             offline: true,
             rewind: true,
+            ..PlanOptions::default()
         };
         let fixed = options.params("packages.track", &yanked.1);
         assert!(
