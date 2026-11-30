@@ -102,10 +102,19 @@ fn busy_revision_survives_deactivation_and_gc() -> Result<()> {
     assert_eq!(gc["items"][0]["status"], "busy");
     assert!(a.payload(&ctx).is_dir());
     drop(lease);
-    assert_eq!(
-        call(&ctx, "system.gc", &json!({"dry_run":true}))?["items"][0]["status"],
-        "eligible"
-    );
+    // A concurrent test can fork while our lease is open. Its child keeps
+    // the shared open-file description until exec closes unrelated fds.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    loop {
+        let report = call(&ctx, "system.gc", &json!({"dry_run":true}))?;
+        let status = &report["items"][0]["status"];
+        if status == "eligible" {
+            break;
+        }
+        assert_eq!(status, "busy");
+        assert!(std::time::Instant::now() < deadline, "lease remained busy");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     assert!(a.payload(&ctx).is_dir());
     call(&ctx, "system.gc", &json!({}))?;
     assert!(!a.dir(&ctx).exists());
